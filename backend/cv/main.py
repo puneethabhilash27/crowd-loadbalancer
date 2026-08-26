@@ -1,6 +1,8 @@
 import argparse
+import threading
 
 import cv2
+import numpy as np
 
 from detector import PersonDetector
 
@@ -51,21 +53,55 @@ def main():
         raise SystemExit(f"Cannot open source: {args.source}")
 
     detector = PersonDetector(args.model, args.conf)
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    frame_available = threading.Event()
+    latest_frame = None
+    latest_detections = np.empty((0, 5), dtype=np.float32)
 
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
+    def detection_worker():
+        nonlocal latest_detections
+        while not stop_event.is_set():
+            frame_available.wait()
+            if stop_event.is_set():
+                break
 
-        detections = detector.detect(frame)
+            with lock:
+                frame_to_process = latest_frame
+                frame_available.clear()
 
-        # Milestone 2: insert ByteTrack here, e.g. tracks = tracker.update(detections, frame)
-        draw_detections(frame, detections)
-        draw_count(frame, len(detections))
+            if frame_to_process is None:
+                continue
 
-        cv2.imshow(WINDOW_NAME, frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+            new_detections = detector.detect(frame_to_process)
+            with lock:
+                latest_detections = new_detections
+
+    worker = threading.Thread(target=detection_worker, daemon=True)
+    worker.start()
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+
+            with lock:
+                latest_frame = frame.copy()
+                detections = latest_detections.copy()
+            frame_available.set()
+
+            # Milestone 2: insert ByteTrack here, e.g. tracks = tracker.update(detections, frame)
+            draw_detections(frame, detections)
+            draw_count(frame, len(detections))
+
+            cv2.imshow(WINDOW_NAME, frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        stop_event.set()
+        frame_available.set()
+        worker.join()
 
     cap.release()
     cv2.destroyAllWindows()
