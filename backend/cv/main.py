@@ -1,5 +1,9 @@
 import argparse
+import json
 import threading
+import time
+import urllib.error
+import urllib.request
 
 import cv2
 import numpy as np
@@ -7,6 +11,24 @@ import numpy as np
 from detector import PersonDetector
 
 WINDOW_NAME = "Crowd Intelligence - Milestone 1"
+
+
+def send_density_update(core_url, zone_id, density, timeout=2):
+    url = f"{core_url.rstrip('/')}/zones/{zone_id}/density"
+    payload = json.dumps({"density": density}).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            response.read()
+        return True, url
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        return False, f"{url}: {error}"
 
 
 def draw_detections(frame, detections):
@@ -61,6 +83,7 @@ def draw_count(frame, count):
 def main():
     parser = argparse.ArgumentParser(description="Crowd detection prototype")
     parser.add_argument("--zone", required=True, choices=("Z1", "Z2", "Z3", "Z4"))
+    parser.add_argument("--core-url", default="http://127.0.0.1:8000")
     parser.add_argument("source", help="Path to MP4 file, or camera index like 0")
     parser.add_argument("--model", default="yolov8n.pt")
     parser.add_argument("--conf", type=float, default=0.35)
@@ -78,6 +101,9 @@ def main():
     detections_available = threading.Event()
     latest_frame = None
     latest_detections = np.empty((0, 5), dtype=np.float32)
+    last_successful_count = None
+    last_successful_send = None
+    last_send_attempt = None
 
     def detection_worker():
         nonlocal latest_detections
@@ -118,7 +144,29 @@ def main():
 
             # Milestone 2: insert ByteTrack here, e.g. tracks = tracker.update(detections, frame)
             if detections_available.is_set():
-                print(f"{args.zone}: {len(detections)}")
+                count = len(detections)
+                now = time.monotonic()
+                success_interval_elapsed = (
+                    last_successful_send is None or now - last_successful_send >= 1
+                )
+                attempt_interval_elapsed = (
+                    last_send_attempt is None or now - last_send_attempt >= 1
+                )
+                if (
+                    count != last_successful_count
+                    and success_interval_elapsed
+                    and attempt_interval_elapsed
+                ):
+                    last_send_attempt = now
+                    success, result = send_density_update(
+                        args.core_url, args.zone, count
+                    )
+                    if success:
+                        last_successful_count = count
+                        last_successful_send = time.monotonic()
+                        print(f"Core update successful: {args.zone} = {count}")
+                    else:
+                        print(f"Core update failed: {result}")
             draw_detections(frame, detections)
             draw_count(frame, len(detections))
 
