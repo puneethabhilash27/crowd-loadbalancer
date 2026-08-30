@@ -1,55 +1,173 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#070908" />
-    <meta name="description" content="Aegis AI CCTV monitoring dashboard" />
-    <title>Aegis // CCTV Monitor</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <div class="brand-lockup">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          <div>
-            <p class="eyebrow">AEGIS / FIELD NODE</p>
-            <h1>Control room</h1>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0a0c0e" />
+  <meta name="description" content="Crowd Load Balancer - CCTV Command Center" />
+  <title>CROWD LOAD BALANCER // CONTROL</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="command-center">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-icon">
+            <span class="brand-pip"></span>
+            <span class="brand-pip"></span>
+            <span class="brand-pip"></span>
+          </div>
+          <div class="brand-text">
+            <h1>CROWD LOAD BALANCER</h1>
+            <span class="brand-sub">CCTV INTELLIGENCE SYSTEM</span>
           </div>
         </div>
-        <div class="top-actions">
-          <button class="icon-button" id="notifications-button" aria-label="Open notifications"><span data-icon="bell"></span><b class="notification-dot"></b></button>
-          <button class="icon-button" id="menu-button" aria-label="Open system menu"><span data-icon="menu"></span></button>
+      </div>
+      <div class="topbar-right">
+        <div class="sys-indicator" id="sys-api">
+          <span class="sys-dot"></span>
+          <span class="sys-label">CORE API</span>
+          <span class="sys-value">OFFLINE</span>
         </div>
-      </header>
+        <div class="sys-indicator" id="sys-cv">
+          <span class="sys-dot"></span>
+          <span class="sys-label">CV ENGINE</span>
+          <span class="sys-value">STANDBY</span>
+        </div>
+        <div class="sys-indicator" id="sys-tg">
+          <span class="sys-dot"></span>
+          <span class="sys-label">TELEGRAM</span>
+          <span class="sys-value">NOT CONFIGURED</span>
+        </div>
+        <div class="sys-indicator" id="sys-video">
+          <span class="sys-dot"></span>
+          <span class="sys-label">VIDEO</span>
+          <span class="sys-value">STANDBY</span>
+        </div>
+        <div class="clock" id="clock"></div>
+      </div>
+    </header>
 
-      <main id="app-content" tabindex="-1"></main>
+    <!-- MAIN CONTENT -->
+    <main class="main-grid">
+      <!-- LEFT: CCTV VIDEO -->
+      <section class="panel video-panel">
+        <div class="panel-header">
+          <span class="panel-title">CCTV MONITOR</span>
+          <span class="panel-badge live-badge" id="live-badge">LIVE</span>
+        </div>
+        <div class="video-container" id="video-container">
+          <div class="video-feed" id="video-feed">
+            <div class="feed-overlay-top">
+              <span class="cam-id" id="cam-id">CAM-01</span>
+              <span class="cam-rec"><span class="rec-dot"></span>REC</span>
+            </div>
+            <div class="feed-overlay-bottom">
+              <span class="cam-zone" id="cam-zone">ZONE-01</span>
+              <span class="cam-time" id="cam-time"></span>
+            </div>
+            <div class="feed-scanline"></div>
+            <div class="no-signal" id="no-signal">
+              <span>NO SIGNAL</span>
+            </div>
+          </div>
+        </div>
+        <!-- Camera selector -->
+        <div class="cam-selector" id="cam-selector"></div>
+      </section>
 
-      <nav class="bottom-nav" aria-label="Primary navigation">
-        <button class="nav-item active" data-route="home"><span data-icon="home"></span><small>Home</small></button>
-        <button class="nav-item" data-route="analytics"><span data-icon="activity"></span><small>History</small></button>
-        <button class="nav-item" data-route="settings"><span data-icon="sliders"></span><small>Settings</small></button>
-        <button class="nav-item" data-route="report"><span data-icon="flag"></span><small>Report</small></button>
-      </nav>
+      <!-- RIGHT: INTELLIGENCE -->
+      <section class="panel intel-panel">
+        <div class="panel-header">
+          <span class="panel-title">LIVE CROWD INTELLIGENCE</span>
+        </div>
+
+        <!-- Primary stats -->
+        <div class="intel-stats" id="intel-stats">
+          <div class="stat-card">
+            <span class="stat-label">PEOPLE DETECTED</span>
+            <span class="stat-value" id="stat-people">--</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">CURRENT STATUS</span>
+            <span class="stat-value stat-status" id="stat-status">--</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">DENSITY</span>
+            <span class="stat-value" id="stat-density">--%</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">CAPACITY</span>
+            <span class="stat-value" id="stat-capacity">100</span>
+          </div>
+        </div>
+
+        <!-- Live metrics row -->
+        <div class="metrics-row" id="metrics-row">
+          <div class="metric">
+            <span class="metric-val" id="metric-total">0</span>
+            <span class="metric-lbl">TOTAL PEOPLE</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val" id="metric-zones">4</span>
+            <span class="metric-lbl">ACTIVE ZONES</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val" id="metric-critical">0</span>
+            <span class="metric-lbl">CRITICAL</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val" id="metric-uptime">00:00:00</span>
+            <span class="metric-lbl">UPTIME</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ZONE STATUS BAR -->
+    <section class="zone-bar" id="zone-bar"></section>
+
+    <!-- BOTTOM GRID: ZONE NETWORK + RECOMMENDATION + ALERTS -->
+    <div class="bottom-grid">
+      <!-- Zone Network -->
+      <section class="panel network-panel">
+        <div class="panel-header">
+          <span class="panel-title">ZONE NETWORK</span>
+        </div>
+        <div class="network-map" id="network-map">
+          <svg class="network-svg" viewBox="0 0 400 220" id="network-svg"></svg>
+          <div class="network-nodes" id="network-nodes"></div>
+        </div>
+      </section>
+
+      <!-- Recommendation -->
+      <section class="panel rec-panel" id="rec-panel">
+        <div class="panel-header">
+          <span class="panel-title">RECOMMENDED ACTION</span>
+        </div>
+        <div class="rec-content" id="rec-content">
+          <div class="rec-idle">All zones operating within safe parameters.</div>
+        </div>
+      </section>
+
+      <!-- Alert Log -->
+      <section class="panel alert-panel">
+        <div class="panel-header">
+          <span class="panel-title">ALERT LOG</span>
+          <span class="panel-count" id="alert-count">0</span>
+        </div>
+        <div class="alert-log" id="alert-log">
+          <div class="alert-empty">No alerts recorded.</div>
+        </div>
+      </section>
     </div>
+  </div>
 
-    <div class="modal-backdrop" id="modal-backdrop" hidden></div>
-    <section class="detail-modal" id="detail-modal" aria-hidden="true" aria-labelledby="detail-title">
-      <button class="close-button" id="close-detail" aria-label="Close camera details"><span data-icon="close"></span></button>
-      <div id="detail-content"></div>
-    </section>
-
-    <section class="notification-drawer" id="notification-drawer" aria-hidden="true" aria-labelledby="notifications-title">
-      <div class="drawer-grabber"></div>
-      <div class="drawer-head"><div><p class="eyebrow">LIVE EVENT STREAM</p><h2 id="notifications-title">Notifications</h2></div><button class="icon-button" id="close-notifications" aria-label="Close notifications"><span data-icon="close"></span></button></div>
-      <div id="notification-list"></div>
-    </section>
-
-    <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="app.js"></script>
-  </body>
+  <script src="app.js"></script>
+</body>
 </html>
