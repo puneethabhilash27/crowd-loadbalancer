@@ -1,8 +1,20 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from . import zones, crowd_service, models as api_models
+from .video import router as video_router
 
 app = FastAPI(title="Crowd Load Balancer Core API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(video_router)
 
 
 @app.get("/health", response_model=api_models.HealthResponse)
