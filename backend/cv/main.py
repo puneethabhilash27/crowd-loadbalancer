@@ -1,28 +1,39 @@
+"""YOLO person detection -> Core density update pipeline.
+
+ByteTrack is intentionally not part of this demo path. A person count per
+frame is sufficient for zone density and keeps the SIH demo dependable.
+"""
+
 import argparse
 import json
-import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from detector import PersonDetector
+try:
+    from .detector import PersonDetector
+except ImportError:  # Running this file directly from backend/cv.
+    from detector import PersonDetector
 
-WINDOW_NAME = "Crowd Intelligence - Milestone 1"
+
+WINDOW_NAME = "Crowd Intelligence - Density Pipeline"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def send_density_update(core_url, zone_id, density, timeout=2):
+def send_density_update(core_url: str, zone_id: str, density: int, timeout: float = 2.0):
+    """POST one count to Core and return ``(success, detail)``."""
     url = f"{core_url.rstrip('/')}/zones/{zone_id}/density"
-    payload = json.dumps({"density": density}).encode("utf-8")
+    payload = json.dumps({"density": int(density)}).encode("utf-8")
     request = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             response.read()
@@ -33,45 +44,30 @@ def send_density_update(core_url, zone_id, density, timeout=2):
 
 def draw_detections(frame, detections):
     frame_height, frame_width = frame.shape[:2]
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = 0.4
-    line_thickness = 1
-    shrink_ratio = 0.12
-
     for x1, y1, x2, y2, conf in detections:
-        box_width = x2 - x1
-        box_height = y2 - y1
-        left = max(0, min(int(x1 + box_width * shrink_ratio), frame_width - 1))
-        top = max(0, min(int(y1 + box_height * shrink_ratio), frame_height - 1))
-        right = max(0, min(int(x2 - box_width * shrink_ratio), frame_width - 1))
-        bottom = max(0, min(int(y2 - box_height * shrink_ratio), frame_height - 1))
-        top_left = (left, top)
-        bottom_right = (right, bottom)
-        cv2.rectangle(frame, top_left, bottom_right, (0, 255, 0), line_thickness)
-
-        label = f"{conf:.2f}"
-        (text_width, text_height), baseline = cv2.getTextSize(
-            label, font, font_scale, line_thickness
+        left = max(0, min(int(x1), frame_width - 1))
+        top = max(0, min(int(y1), frame_height - 1))
+        right = max(0, min(int(x2), frame_width - 1))
+        bottom = max(0, min(int(y2), frame_height - 1))
+        cv2.rectangle(frame, (left, top), (right, bottom), (0, 255, 0), 2)
+        cv2.putText(
+            frame,
+            f"person {conf:.2f}",
+            (left, max(14, top - 4)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (0, 255, 0),
+            1,
         )
-        if right - left >= text_width + 4 and bottom - top >= text_height + baseline + 4:
-            cv2.putText(
-                frame,
-                label,
-                (left + 2, top + text_height + 1),
-                font,
-                font_scale,
-                (0, 255, 0),
-                line_thickness,
-            )
     return frame
 
 
-def draw_count(frame, count):
-    cv2.rectangle(frame, (0, 0), (170, 36), (0, 0, 0), -1)
+def draw_count(frame, count, zone_id):
+    cv2.rectangle(frame, (0, 0), (270, 42), (0, 0, 0), -1)
     cv2.putText(
         frame,
-        f"People: {count}",
-        (8, 26),
+        f"{zone_id}  People: {count}",
+        (8, 29),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.8,
         (0, 255, 0),
@@ -80,106 +76,100 @@ def draw_count(frame, count):
     return frame
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Crowd detection prototype")
-    parser.add_argument("--zone", required=True, choices=("Z1", "Z2", "Z3", "Z4"))
-    parser.add_argument("--core-url", default="http://127.0.0.1:8000")
-    parser.add_argument("source", help="Path to MP4 file, or camera index like 0")
-    parser.add_argument("--model", default="yolov8n.pt")
-    parser.add_argument("--conf", type=float, default=0.35)
-    args = parser.parse_args()
+def run_pipeline(
+    source,
+    zone_id: str,
+    core_url: str,
+    detector,
+    *,
+    display: bool = False,
+    send_interval: float = 1.0,
+    max_frames: int | None = None,
+    loop_video: bool = False,
+):
+    """Process a video/camera source and publish changing counts to Core.
 
-    source = int(args.source) if args.source.isdigit() else args.source
+    The detector is injected so this function can be tested without loading a
+    YOLO model. It returns basic counters useful for smoke tests and demos.
+    """
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
-        raise SystemExit(f"Cannot open source: {args.source}")
+        raise ValueError(f"Cannot open source: {source}")
 
-    detector = PersonDetector(args.model, args.conf)
-    lock = threading.Lock()
-    stop_event = threading.Event()
-    frame_available = threading.Event()
-    detections_available = threading.Event()
-    latest_frame = None
-    latest_detections = np.empty((0, 5), dtype=np.float32)
-    last_successful_count = None
-    last_successful_send = None
-    last_send_attempt = None
-
-    def detection_worker():
-        nonlocal latest_detections
-        while not stop_event.is_set():
-            frame_available.wait()
-            if stop_event.is_set():
-                break
-
-            with lock:
-                frame_to_process = latest_frame
-                frame_available.clear()
-
-            if frame_to_process is None:
-                continue
-
-            new_detections = detector.detect(frame_to_process)
-            with lock:
-                latest_detections = new_detections
-                detections_available.set()
-
-    worker = threading.Thread(target=detection_worker, daemon=True)
-    worker.start()
+    frame_count = 0
+    update_count = 0
+    failed_updates = 0
+    last_sent_count = None
+    last_attempt = 0.0
 
     try:
         while True:
             ok, frame = cap.read()
             if not ok:
-                break
+                if not loop_video:
+                    break
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
 
-            with lock:
-                latest_frame = frame.copy()
-                detections = (
-                    latest_detections.copy()
-                    if detections_available.is_set()
-                    else np.empty((0, 5), dtype=np.float32)
-                )
-            frame_available.set()
+            frame_count += 1
+            detections = detector.detect(frame)
+            if detections is None:
+                detections = np.empty((0, 5), dtype=np.float32)
+            count = len(detections)
+            now = time.monotonic()
+            if last_sent_count != count and now - last_attempt >= send_interval:
+                last_attempt = now
+                success, detail = send_density_update(core_url, zone_id, count)
+                if success:
+                    last_sent_count = count
+                    update_count += 1
+                    print(f"Core update successful: {zone_id} = {count}")
+                else:
+                    failed_updates += 1
+                    print(f"Core update failed: {detail}")
 
-            # Milestone 2: insert ByteTrack here, e.g. tracks = tracker.update(detections, frame)
-            if detections_available.is_set():
-                count = len(detections)
-                now = time.monotonic()
-                success_interval_elapsed = (
-                    last_successful_send is None or now - last_successful_send >= 1
-                )
-                attempt_interval_elapsed = (
-                    last_send_attempt is None or now - last_send_attempt >= 1
-                )
-                if (
-                    count != last_successful_count
-                    and success_interval_elapsed
-                    and attempt_interval_elapsed
-                ):
-                    last_send_attempt = now
-                    success, result = send_density_update(
-                        args.core_url, args.zone, count
-                    )
-                    if success:
-                        last_successful_count = count
-                        last_successful_send = time.monotonic()
-                        print(f"Core update successful: {args.zone} = {count}")
-                    else:
-                        print(f"Core update failed: {result}")
-            draw_detections(frame, detections)
-            draw_count(frame, len(detections))
+            if display:
+                draw_detections(frame, detections)
+                draw_count(frame, count, zone_id)
+                cv2.imshow(WINDOW_NAME, frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
 
-            cv2.imshow(WINDOW_NAME, frame)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            if max_frames is not None and frame_count >= max_frames:
                 break
     finally:
-        stop_event.set()
-        frame_available.set()
-        worker.join()
+        cap.release()
+        if display:
+            cv2.destroyAllWindows()
 
-    cap.release()
-    cv2.destroyAllWindows()
+    return {"frames": frame_count, "updates": update_count, "failed_updates": failed_updates}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="YOLO person detection and Core density publisher")
+    parser.add_argument("source", nargs="?", default=str(PROJECT_ROOT / "videos" / "crowd.mp4"), help="MP4 path or camera index")
+    parser.add_argument("--zone", required=True, help="Core zone id, for example Z1")
+    parser.add_argument("--core-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--model", default=str(Path(__file__).with_name("yolov8n.pt")))
+    parser.add_argument("--conf", type=float, default=0.35)
+    parser.add_argument("--send-interval", type=float, default=1.0)
+    parser.add_argument("--max-frames", type=int)
+    parser.add_argument("--loop", action="store_true", help="Loop an MP4 at EOF")
+    parser.add_argument("--display", action="store_true", help="Show the annotated OpenCV window")
+    args = parser.parse_args()
+
+    source = int(args.source) if args.source.isdigit() else args.source
+    detector = PersonDetector(args.model, args.conf)
+    run_pipeline(
+        source,
+        args.zone,
+        args.core_url,
+        detector,
+        display=args.display,
+        send_interval=args.send_interval,
+        max_frames=args.max_frames,
+        loop_video=args.loop,
+    )
 
 
 if __name__ == "__main__":

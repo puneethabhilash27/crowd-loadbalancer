@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import threading
 from typing import Dict, List, Optional
 
 
@@ -9,18 +10,15 @@ class Zone:
     density: int = 0
     status: str = "green"
     capacity: int = 100
+    yellow_threshold: int = 50
+    red_threshold: int = 80
+    transition_number: int = 0
 
     def classify(self) -> str:
-        """Classify zone according to fixed density thresholds.
-
-        Rules (MVP):
-        - green: density < 50
-        - yellow: 50 <= density <= 79
-        - red: density >= 80
-        """
-        if self.density < 50:
+        """Classify using this zone's configured density thresholds."""
+        if self.density < self.yellow_threshold:
             return "green"
-        if 50 <= self.density <= 79:
+        if self.density < self.red_threshold:
             return "yellow"
         return "red"
 
@@ -37,6 +35,8 @@ zones: Dict[str, Zone] = {
     "Z4": Zone(id="Z4", name="Zone 4", density=0, status="green", capacity=100),
 }
 
+_lock = threading.RLock()
+
 
 # Direct connections between zones (only directly connected neighbors)
 # Format: zone_id -> list of neighbor zone_ids
@@ -50,7 +50,21 @@ zone_connections: Dict[str, List[str]] = {
 
 def get_zone(zone_id: str) -> Optional[Zone]:
     """Return the Zone object for a given id, or None if not found."""
-    return zones.get(zone_id)
+    with _lock:
+        return zones.get(zone_id)
+
+
+def update_density(zone_id: str, density: int) -> tuple[Optional[Zone], Optional[str], bool]:
+    """Update one zone atomically and return (zone, previous_status, changed)."""
+    with _lock:
+        zone = zones.get(zone_id)
+        if zone is None:
+            return None, None, False
+        previous_status = zone.status
+        zone.update_density(density)
+        if zone.status != previous_status:
+            zone.transition_number += 1
+        return zone, previous_status, zone.status != previous_status
 
 
 def get_direct_connected_zones(zone_id: str) -> List[Zone]:
@@ -58,13 +72,55 @@ def get_direct_connected_zones(zone_id: str) -> List[Zone]:
 
     If the zone has no recorded connections or doesn't exist, this returns an empty list.
     """
-    neighbor_ids = zone_connections.get(zone_id, [])
-    return [zones[nid] for nid in neighbor_ids if nid in zones]
+    with _lock:
+        neighbor_ids = zone_connections.get(zone_id, [])
+        return [zones[nid] for nid in neighbor_ids if nid in zones]
 
 
 def list_zone_states() -> List[Dict]:
     """Return serializable summary of all zones for easy inspection or API responses."""
-    return [
-        {"id": z.id, "name": z.name, "density": z.density, "status": z.status, "capacity": z.capacity}
-        for z in zones.values()
-    ]
+    with _lock:
+        return [
+            {
+                "id": z.id,
+                "name": z.name,
+                "density": z.density,
+                "status": z.status,
+                "capacity": z.capacity,
+                "yellow_threshold": z.yellow_threshold,
+                "red_threshold": z.red_threshold,
+            }
+            for z in zones.values()
+        ]
+
+
+def update_settings(
+    zone_id: str,
+    capacity: int,
+    yellow_threshold: int,
+    red_threshold: int,
+) -> tuple[Optional[Zone], Optional[str], bool]:
+    """Update zone limits atomically and return (zone, previous_status, changed)."""
+    with _lock:
+        zone = zones.get(zone_id)
+        if zone is None:
+            return None, None, False
+        previous_status = zone.status
+        zone.capacity = int(capacity)
+        zone.yellow_threshold = int(yellow_threshold)
+        zone.red_threshold = int(red_threshold)
+        zone.status = zone.classify()
+        if zone.status != previous_status:
+            zone.transition_number += 1
+        return zone, previous_status, zone.status != previous_status
+
+
+def reset() -> None:
+    """Reset all seeded zones to an empty green state for local demos/tests."""
+    with _lock:
+        for zone in zones.values():
+            zone.update_density(0)
+            zone.capacity = 100
+            zone.yellow_threshold = 50
+            zone.red_threshold = 80
+            zone.transition_number = 0

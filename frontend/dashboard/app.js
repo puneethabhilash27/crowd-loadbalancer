@@ -2,15 +2,15 @@
  * Aegis dashboard
  * UI -> app state -> CoreApi -> FastAPI
  *
- * Detection data intentionally stays behind this service boundary. When the CV
- * pipeline exposes detection events, replace MockDetectionStore with the same
- * shape and the screens do not need to change.
+ * The browser is a read-only view of Core. CV publishes counts to Core, while
+ * Core publishes zone state and transition events back to this dashboard.
  */
 const API_BASE = window.AEGIS_API_BASE || localStorage.getItem("aegis-api-base") || "http://127.0.0.1:8000";
 const STORAGE_KEY = "aegis-detection-history";
 const PRIORITY_KEY = "aegis-priority-notifications";
 const REFRESH_KEY = "aegis-core-refresh-ms";
 const refreshOptions = [
+  { ms: 5000, label: "5 seconds" },
   { ms: 15000, label: "15 seconds" },
   { ms: 30000, label: "30 seconds" },
   { ms: 45000, label: "45 seconds" },
@@ -20,6 +20,7 @@ const refreshOptions = [
 const storedRefresh = Number(localStorage.getItem(REFRESH_KEY));
 const storedPriority = localStorage.getItem(PRIORITY_KEY);
 let refreshTimer;
+let refreshInFlight = false;
 
 const iconPaths = {
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
@@ -44,13 +45,13 @@ const severityFor = (status) => status === "red" ? "red" : status === "yellow" ?
 const titleForStatus = (status) => status === "red" ? "Severe" : status === "yellow" ? "Warning" : "Safe";
 
 const cameraSeed = [
-  { id: "Z1", name: "North Entrance", scene: "entrance", density: 88, status: "red", detectionType: "Crowd density", location: "Building A / north gate", description: "Visitor flow is above the safe threshold near the north entrance.", timestamp: "Today, 18:42", videoSource: "Core zone Z1" },
-  { id: "Z2", name: "Service Yard", scene: "yard", density: 63, status: "yellow", detectionType: "Crowd density", location: "Service yard / east side", description: "Activity is elevated but remains within the monitored operating range.", timestamp: "Today, 18:39", videoSource: "Core zone Z2" },
-  { id: "Z3", name: "Parking Garage", scene: "garage", density: 24, status: "green", detectionType: "Crowd density", location: "Garage level 01", description: "No significant crowding detected in this feed.", timestamp: "Today, 18:35", videoSource: "Core zone Z3" },
-  { id: "Z4", name: "Loading Bay", scene: "vault", density: 41, status: "green", detectionType: "Crowd density", location: "Loading bay / west side", description: "No significant crowding detected in this feed.", timestamp: "Today, 18:31", videoSource: "Core zone Z4" }
+  { id: "Z1", name: "Zone 1", scene: "entrance", density: 0, status: "green", detectionType: "YOLO person count", location: "Core zone Z1", description: "Waiting for the CCTV detection pipeline.", timestamp: "Not reported", videoSource: "Core zone Z1" },
+  { id: "Z2", name: "Zone 2", scene: "yard", density: 0, status: "green", detectionType: "YOLO person count", location: "Core zone Z2", description: "Waiting for the CCTV detection pipeline.", timestamp: "Not reported", videoSource: "Core zone Z2" },
+  { id: "Z3", name: "Zone 3", scene: "garage", density: 0, status: "green", detectionType: "YOLO person count", location: "Core zone Z3", description: "Waiting for the CCTV detection pipeline.", timestamp: "Not reported", videoSource: "Core zone Z3" },
+  { id: "Z4", name: "Zone 4", scene: "vault", density: 0, status: "green", detectionType: "YOLO person count", location: "Core zone Z4", description: "Waiting for the CCTV detection pipeline.", timestamp: "Not reported", videoSource: "Core zone Z4" }
 ];
 
-const state = { route: "home", cameras: cameraSeed.map((camera) => ({ ...camera, capacity: 100 })), history: [], notifications: [], recommendation: { from_zone: "Z1", fromZone: "Z1", fromName: "North Entrance", to_zone: "Z2", to_density: 63, to_status: "yellow" }, apiOnline: false, reportSent: false, selectedRoute: null, loading: true, priorityNotificationsEnabled: storedPriority !== "false", refreshIntervalMs: refreshOptions.some((option) => option.ms === storedRefresh) ? storedRefresh : 30000, refreshSheetOpen: false, refreshSheetClosing: false, refreshing: false, refreshCompletedAt: 0 };
+const state = { route: "home", cameras: cameraSeed.map((camera) => ({ ...camera, capacity: 100 })), history: [], notifications: [], notificationsHydrated: false, recommendation: null, apiOnline: false, telegramConfigured: false, reportSent: false, selectedRoute: null, loading: true, priorityNotificationsEnabled: storedPriority !== "false", refreshIntervalMs: refreshOptions.some((option) => option.ms === storedRefresh) ? storedRefresh : 5000, refreshSheetOpen: false, refreshSheetClosing: false, refreshing: false, refreshCompletedAt: 0 };
 const content = document.getElementById("app-content");
 const backdrop = document.getElementById("modal-backdrop");
 const detailModal = document.getElementById("detail-modal");
@@ -58,18 +59,10 @@ const detailContent = document.getElementById("detail-content");
 const notificationDrawer = document.getElementById("notification-drawer");
 const toast = document.getElementById("toast");
 
-const MockDetectionStore = {
+const DetectionStore = {
   load() {
     try { state.history = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { state.history = []; }
-    if (!state.history.length) state.history = [
-      { cameraId: "Z1", cameraName: "North Entrance", severity: "red", type: "Crowd density", time: "Today, 18:42", description: "Density crossed the critical threshold." },
-      { cameraId: "Z2", cameraName: "Service Yard", severity: "yellow", type: "Crowd density", time: "Today, 18:39", description: "Activity is approaching the watch threshold." },
-      { cameraId: "Z1", cameraName: "North Entrance", severity: "yellow", type: "Crowd density", time: "Today, 17:58", description: "Flow is increasing near the gate." }
-    ];
-    if (!state.notifications.length) {
-      state.notifications.unshift({ key: "seed-red-Z1", type: "red", cameraId: "Z1", title: "Severe issue detected on North Entrance", subtitle: "Crowd density is above the safe threshold.", time: "18:42" });
-      state.notifications.unshift({ key: "seed-route-Z2", type: "yellow", toZone: "Z2", title: "Alternate route recommended", subtitle: "Move activity from North Entrance to Z2.", time: "18:42" });
-    }
+    if (!Array.isArray(state.history)) state.history = [];
   },
   save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.history.slice(0, 30))); }
 };
@@ -77,28 +70,62 @@ const MockDetectionStore = {
 const CoreApi = {
   async health() { const response = await fetch(`${API_BASE}/health`, { headers: { Accept: "application/json" } }); if (!response.ok) throw new Error(`Health request failed (${response.status})`); return response.json(); },
   async getZones() { const response = await fetch(`${API_BASE}/zones`, { headers: { Accept: "application/json" } }); if (!response.ok) throw new Error(`Zones request failed (${response.status})`); return response.json(); },
+  async getCameras() { const response = await fetch(`${API_BASE}/cameras`, { headers: { Accept: "application/json" } }); if (!response.ok) throw new Error(`Cameras request failed (${response.status})`); return response.json(); },
+  async getNotifications() { const response = await fetch(`${API_BASE}/notifications?limit=50`, { headers: { Accept: "application/json" } }); if (!response.ok) throw new Error(`Notifications request failed (${response.status})`); return response.json(); },
+  async getNotificationConfig() { const response = await fetch(`${API_BASE}/notifications/config`, { headers: { Accept: "application/json" } }); if (!response.ok) throw new Error(`Notification config request failed (${response.status})`); return response.json(); },
+  async uploadVideo(file, zoneId) { const body = new FormData(); body.append("file", file); body.append("zone_id", zoneId); const response = await fetch(`${API_BASE}/video/upload`, { method: "POST", body }); if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(detail.detail?.error || `Video upload failed (${response.status})`); } return response.json(); },
   async getRecommendation(zoneId) { const response = await fetch(`${API_BASE}/recommendations/${encodeURIComponent(zoneId)}`, { headers: { Accept: "application/json" } }); if (response.status === 404) return null; if (!response.ok) throw new Error(`Recommendation request failed (${response.status})`); return response.json(); },
-  async updateDensity(zoneId, density) { const response = await fetch(`${API_BASE}/zones/${encodeURIComponent(zoneId)}/density`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ density }) }); if (!response.ok) throw new Error(`Density update failed (${response.status})`); return response.json(); }
+  async updateDensity(zoneId, density) { const response = await fetch(`${API_BASE}/zones/${encodeURIComponent(zoneId)}/density`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ density }) }); if (!response.ok) throw new Error(`Density update failed (${response.status})`); return response.json(); },
+  async updateZoneSettings(zoneId, settings) { const response = await fetch(`${API_BASE}/zones/${encodeURIComponent(zoneId)}/settings`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(settings) }); if (!response.ok) { if (response.status === 404) throw new Error("Core needs a restart for zone settings"); const detail = await response.json().catch(() => ({})); throw new Error(detail.detail?.error || `Zone settings update failed (${response.status})`); } return response.json(); }
 };
 
 function mergeZones(zones) {
-  zones.forEach((zone) => { const camera = state.cameras.find((item) => item.id === zone.id); if (camera) Object.assign(camera, { density: zone.density, status: zone.status, capacity: zone.capacity, name: zone.name }); });
+  zones.forEach((zone) => { const camera = state.cameras.find((item) => item.id === zone.id); if (camera) Object.assign(camera, { density: zone.density, status: zone.status, capacity: zone.capacity, yellowThreshold: zone.yellow_threshold, redThreshold: zone.red_threshold, name: zone.name }); });
 }
-function addNotification(notification, { respectPreference = true } = {}) {
+function mergeCameras(cameras) {
+  cameras.forEach((remote) => { const camera = state.cameras.find((item) => item.id === remote.zone_id); if (!camera) return; Object.assign(camera, { cameraId: remote.id, videoUrl: remote.source_available ? `${API_BASE}${remote.stream_url}` : null, snapshotUrl: remote.source_available ? `${API_BASE}${remote.snapshot_url}` : null, cameraStatus: remote.status, sourceAvailable: remote.source_available, detectionProcess: remote.detection_process, videoSource: remote.source_name || remote.name }); });
+}
+function mergeNotifications(events) {
+  const previous = new Set(state.notifications.map((event) => event.key));
+  events.filter((event) => ["yellow", "red", "route"].includes(event.type)).slice().reverse().forEach((event) => { const isNew = !previous.has(event.id); addNotification({ ...event, key: event.id, eventKey: event.event_key, cameraId: event.zone_id, toZone: event.to_zone, time: new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }, { respectPreference: false, notifyBrowser: state.notificationsHydrated && isNew && ["yellow", "red"].includes(event.type) }); if (isNew && event.zone_id && event.type !== "route") { const camera = state.cameras.find((item) => item.id === event.zone_id); state.history.unshift({ cameraId: event.zone_id, cameraName: camera?.name || event.zone_id, severity: event.type, type: "Crowd density", time: new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), description: event.subtitle }); } });
+  state.notificationsHydrated = true;
+  state.history = state.history.slice(0, 30); DetectionStore.save();
+}
+function notifyBrowser(notification) {
+  if (!state.priorityNotificationsEnabled) return;
+  if ("Notification" in window && Notification.permission === "granted") new Notification(notification.title, { body: notification.subtitle, tag: notification.key || notification.eventKey });
+  else showToast(`${notification.title}: ${notification.subtitle}`);
+}
+function addNotification(notification, { respectPreference = true, notifyBrowser: shouldNotifyBrowser = false } = {}) {
+  if (!["yellow", "red", "route"].includes(notification.type)) return;
   if (respectPreference && !state.priorityNotificationsEnabled) return;
   const key = notification.key || notification.eventKey || `${notification.type}-${notification.cameraId || notification.toZone}`;
   if (state.notifications.some((item) => item.key === key)) return;
   state.notifications.unshift({ ...notification, key, time: notification.time || nowLabel() }); state.notifications = state.notifications.slice(0, 10);
+  if (shouldNotifyBrowser) notifyBrowser({ ...notification, key });
 }
 async function refreshCore() {
+  if (refreshInFlight) return;
+  const firstLoad = state.loading;
+  refreshInFlight = true;
   state.refreshing = true;
-  if (!state.loading) render();
+  syncHomeLiveDom();
   try {
-    await CoreApi.health(); const zones = await CoreApi.getZones(); const previous = new Map(state.cameras.map((camera) => [camera.id, camera.status])); mergeZones(zones); state.apiOnline = true;
-    state.cameras.forEach((camera) => { if (camera.status !== previous.get(camera.id)) camera.eventVersion = (camera.eventVersion || 0) + 1; if (camera.status === "red" && previous.get(camera.id) !== "red") addNotification({ type: "red", cameraId: camera.id, eventKey: `red-${camera.id}-${camera.eventVersion}`, title: `Severe issue detected on ${camera.name}`, subtitle: "Crowd density is above the safe threshold." }); if (camera.status === "yellow" && previous.get(camera.id) === "green") addNotification({ type: "yellow", cameraId: camera.id, eventKey: `yellow-${camera.id}-${camera.eventVersion}`, title: `${camera.name} needs attention`, subtitle: "Crowd density is approaching the watch threshold." }); });
+    await CoreApi.health(); const [zones, cameras, events, notificationConfig] = await Promise.all([CoreApi.getZones(), CoreApi.getCameras(), CoreApi.getNotifications(), CoreApi.getNotificationConfig()]); mergeZones(zones); mergeCameras(cameras); mergeNotifications(events); state.telegramConfigured = notificationConfig.telegram_configured; state.apiOnline = true;
     const critical = state.cameras.find((camera) => camera.status === "red");
-    if (critical) { const result = await CoreApi.getRecommendation(critical.id); state.recommendation = result && result.recommendation ? { ...result.recommendation, fromZone: critical.id, fromName: critical.name } : null; if (state.recommendation) addNotification({ type: "yellow", toZone: state.recommendation.to_zone, eventKey: `route-${critical.id}-${critical.eventVersion || 0}`, title: "Alternate route recommended", subtitle: `Move activity from ${critical.name} to ${state.recommendation.to_zone}.` }); } else state.recommendation = null;
-  } catch { state.apiOnline = false; } finally { state.loading = false; state.refreshing = false; if (state.apiOnline) { state.refreshCompletedAt = Date.now(); setTimeout(() => render(), 800); } render(); }
+    if (critical) { const result = await CoreApi.getRecommendation(critical.id); state.recommendation = result && result.recommendation ? { ...result.recommendation, fromZone: critical.id, fromName: critical.name } : null; } else state.recommendation = null;
+  } catch { state.apiOnline = false; } finally {
+    state.loading = false;
+    state.refreshing = false;
+    refreshInFlight = false;
+    if (firstLoad || (state.route !== "home" && state.route !== "settings")) render();
+    else if (state.route === "home") syncHomeLiveDom();
+    else syncSettingsLiveDom();
+    if (state.apiOnline) {
+      state.refreshCompletedAt = Date.now();
+      setTimeout(() => { state.refreshCompletedAt = 0; syncHomeLiveDom(); }, 800);
+    }
+  }
 }
 
 function refreshLabel() { return refreshOptions.find((option) => option.ms === state.refreshIntervalMs)?.label || "30 seconds"; }
@@ -106,10 +133,97 @@ function startCoreRefreshTimer() { clearInterval(refreshTimer); refreshTimer = s
 function closeRefreshPicker(afterClose) { if (!state.refreshSheetOpen || state.refreshSheetClosing) return; state.refreshSheetClosing = true; render(); setTimeout(() => { state.refreshSheetOpen = false; state.refreshSheetClosing = false; render(); if (afterClose) afterClose(); }, 260); }
 
 function cameraPreview(camera, detail = false) {
-  if (camera.videoUrl) return `<video class="${detail ? "detail-feed" : "feed-video"}" src="${camera.videoUrl}" muted autoplay loop playsinline></video><div class="feed-overlay"><span>${camera.id} / UPLOAD</span><span class="rec">REC</span></div>`;
+  if (camera.videoUrl) return `<img class="${detail ? "detail-feed feed-video" : "feed-video"}" src="${camera.videoUrl}" alt="Live CCTV feed for ${camera.name}" onerror="this.onerror=null;this.src='${camera.snapshotUrl || ""}'"><div class="feed-overlay"><span>${camera.cameraId || camera.id} / LIVE</span><span class="rec">REC</span></div>`;
   return `<div class="${detail ? "detail-feed feed-art" : "feed-art"}" data-scene="${camera.scene}"><div class="feed-grid"></div><div class="feed-scan"></div><div class="feed-overlay"><span>${camera.id} / LIVE</span><span class="rec">REC</span></div></div>`;
 }
-function cameraCard(camera) { const severity = severityFor(camera.status); return `<article class="camera-card" data-camera-id="${camera.id}" tabindex="0" aria-label="${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details"><div class="camera-visual severity-${severity}"><span class="severity-dot" aria-hidden="true"></span>${cameraPreview(camera)}</div><p class="camera-name">${camera.name}</p><p class="camera-meta">${titleForStatus(camera.status)} // ${camera.id}</p></article>`; }
+function cameraCard(camera) { const severity = severityFor(camera.status); return `<article class="camera-card" data-camera-id="${camera.id}" tabindex="0" aria-label="${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details"><div class="camera-visual severity-${severity}"><span class="severity-dot" aria-hidden="true"></span><div class="camera-feed" data-video-url="${camera.videoUrl || ""}">${cameraPreview(camera)}</div></div><p class="camera-name">${camera.name}</p><p class="camera-meta">${titleForStatus(camera.status)} // ${camera.id} // ${camera.density} / ${camera.capacity} people</p></article>`; }
+
+function bindEventCameraItems(root = content) {
+  root.querySelectorAll("[data-event-camera]").forEach((item) => item.addEventListener("click", () => {
+    const camera = state.cameras.find((candidate) => candidate.id === item.dataset.eventCamera);
+    if (camera) openDetails(camera);
+  }));
+}
+
+function bindRouteAction(root = content) {
+  const accept = root.querySelector('[data-action="accept-route"]');
+  if (accept) accept.addEventListener("click", () => {
+    state.selectedRoute = state.recommendation.to_zone;
+    showToast(`Route ${state.selectedRoute} is now active`);
+    syncHomeLiveDom();
+  });
+}
+
+function syncHomeLiveDom() {
+  const home = content.querySelector(".page");
+  if (!home || state.loading) return;
+
+  const critical = state.cameras.filter((camera) => camera.status === "red").length;
+  const summary = home.querySelector("#monitoring-summary");
+  if (summary) summary.textContent = critical ? `${critical} feed${critical > 1 ? "s" : ""} need attention` : "All monitored areas are stable";
+  const feedCount = home.querySelector("#feed-count");
+  if (feedCount) feedCount.textContent = `${state.cameras.length.toString().padStart(2, "0")} feeds`;
+
+  state.cameras.forEach((camera) => {
+    const card = home.querySelector(`[data-camera-id="${camera.id}"]`);
+    if (!card) return;
+    const visual = card.querySelector(".camera-visual");
+    if (visual) {
+      visual.className = `camera-visual severity-${severityFor(camera.status)}`;
+      const feed = visual.querySelector(".camera-feed");
+      const currentVideo = Boolean(feed?.querySelector("img.feed-video"));
+      const currentUrl = feed?.dataset.videoUrl || "";
+      const desiredUrl = camera.videoUrl || "";
+      if (feed && (currentVideo !== Boolean(camera.videoUrl) || currentUrl !== desiredUrl)) {
+        feed.innerHTML = cameraPreview(camera);
+        feed.dataset.videoUrl = desiredUrl;
+      }
+    }
+    const meta = card.querySelector(".camera-meta");
+    if (meta) meta.textContent = `${titleForStatus(camera.status)} // ${camera.id} // ${camera.density} / ${camera.capacity} people`;
+    card.setAttribute("aria-label", `${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details`);
+  });
+
+  const apiState = home.querySelector("#core-status");
+  if (apiState) {
+    apiState.className = `api-state ${state.apiOnline ? "" : "offline"}${state.apiOnline && Date.now() - state.refreshCompletedAt < 800 ? " refresh-complete" : ""}`;
+    const statusLabel = apiState.querySelector(".core-status-label");
+    if (statusLabel) statusLabel.textContent = state.apiOnline ? "Core connected" : "Core unavailable / local mode";
+  }
+  const indicator = home.querySelector("#refresh-indicator");
+  if (indicator) indicator.classList.toggle("is-refreshing", state.refreshing);
+  const syncLabel = home.querySelector("#sync-label");
+  if (syncLabel) syncLabel.textContent = `Auto sync ${refreshLabel()}`;
+
+  const recommendation = home.querySelector("#route-recommendation");
+  if (recommendation) {
+    recommendation.innerHTML = recommendationBlock();
+    bindRouteAction(recommendation);
+  }
+  const eventList = home.querySelector("#priority-event-list");
+  if (eventList) {
+    eventList.innerHTML = priorityEvents();
+    bindEventCameraItems(eventList);
+  }
+  const notificationDot = document.querySelector(".notification-dot");
+  if (notificationDot) notificationDot.hidden = !state.notifications.length;
+}
+
+function syncSettingsLiveDom() {
+  const settings = content.querySelector(".page");
+  if (!settings || state.loading) return;
+  state.cameras.forEach((camera) => {
+    const form = settings.querySelector(`[data-zone-id="${camera.id}"]`);
+    if (!form) return;
+    const current = form.querySelector(".zone-settings-current");
+    if (current) current.textContent = `${camera.id} · currently ${camera.density} people`;
+    const badge = form.querySelector(".severity-badge");
+    if (badge) {
+      badge.className = `severity-badge severity-${severityFor(camera.status)}`;
+      badge.textContent = titleForStatus(camera.status);
+    }
+  });
+}
 
 function recommendationBlock() {
   if (!state.recommendation) return ""; const rec = state.recommendation; const accepted = state.selectedRoute === rec.to_zone;
@@ -117,13 +231,13 @@ function recommendationBlock() {
 }
 function priorityEvents() {
   const events = state.notifications.slice(0, 3); if (!events.length) return `<div class="empty-state">No priority events. The field is quiet.</div>`;
-  return events.map((event) => `<button class="event-item" data-event-camera="${event.cameraId || ""}"><span class="event-icon ${event.type === "yellow" ? "yellow" : event.type === "green" ? "green" : ""}">${icon(event.type === "red" ? "alert" : "arrow")}</span><span class="event-copy"><strong>${event.title}</strong><span>${event.subtitle} // ${event.time}</span></span><span class="event-arrow">${icon("arrow")}</span></button>`).join("");
+  return events.map((event) => `<button class="event-item" data-event-camera="${event.cameraId || ""}"><span class="event-icon ${event.type === "yellow" ? "yellow" : event.type === "green" ? "green" : event.type === "route" ? "route" : ""}">${icon(event.type === "red" ? "alert" : "arrow")}</span><span class="event-copy"><strong>${event.title}</strong><span>${event.subtitle} // ${event.time}</span></span><span class="event-arrow">${icon("arrow")}</span></button>`).join("");
 }
 function homePage() {
   if (state.loading) return `<section class="page"><div class="page-header"><div><p class="eyebrow">AEGIS / FIELD NODE</p><h2>Monitoring</h2><p>Connecting to the Core service…</p></div></div><div class="loading-state">Establishing secure zone link</div></section>`;
   const critical = state.cameras.filter((camera) => camera.status === "red").length;
   const refreshPulse = state.apiOnline && Date.now() - state.refreshCompletedAt < 800 ? " refresh-complete" : "";
-  return `<section class="page"><div class="page-header"><div><p class="eyebrow">${new Date().toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }).toUpperCase()}</p><h2>Monitoring</h2><p>${critical ? `${critical} feed${critical > 1 ? "s" : ""} need attention` : "All monitored areas are stable"}</p></div><div class="live-pill"><i></i> Live</div></div><div class="section-label"><h3>Active feeds</h3><span>${state.cameras.length.toString().padStart(2, "0")} feeds</span></div><div class="camera-grid">${state.cameras.map(cameraCard).join("")}</div><div class="api-strip"><span class="api-state ${state.apiOnline ? "" : "offline"}${refreshPulse}"><i class="status-light"></i>${state.apiOnline ? "Core connected" : "Core unavailable / local mode"}<span class="refresh-indicator ${state.refreshing ? "is-refreshing" : ""}">${icon("refresh")}</span></span><span>Auto sync ${refreshLabel()}</span></div>${recommendationBlock()}<div class="section-label" style="margin-top:28px"><h3>Priority events</h3><span>Latest</span></div><div class="event-list">${priorityEvents()}</div><label class="upload-row" for="video-input"><span class="upload-icon">${icon("upload")}</span><span class="upload-copy"><strong>Add CCTV footage</strong><span>Upload a video for local review</span></span><span class="upload-button">Select</span><input class="file-input" id="video-input" type="file" accept="video/*" /></label></section>`;
+  return `<section class="page"><div class="page-header"><div><p class="eyebrow">${new Date().toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }).toUpperCase()}</p><h2>Monitoring</h2><p id="monitoring-summary">${critical ? `${critical} feed${critical > 1 ? "s" : ""} need attention` : "All monitored areas are stable"}</p></div><div class="live-pill"><i></i> Live</div></div><div class="section-label"><h3>Active feeds</h3><span id="feed-count">${state.cameras.length.toString().padStart(2, "0")} feeds</span></div><div class="camera-grid">${state.cameras.map(cameraCard).join("")}</div><div class="api-strip"><span class="api-state ${state.apiOnline ? "" : "offline"}${refreshPulse}" id="core-status"><i class="status-light"></i><span class="core-status-label">${state.apiOnline ? "Core connected" : "Core unavailable / local mode"}</span><span class="refresh-indicator ${state.refreshing ? "is-refreshing" : ""}" id="refresh-indicator">${icon("refresh")}</span></span><span id="sync-label">Auto sync ${refreshLabel()}</span></div><div id="route-recommendation">${recommendationBlock()}</div><div class="section-label" style="margin-top:28px"><h3>Priority events</h3><span>Latest</span></div><div class="event-list" id="priority-event-list">${priorityEvents()}</div><div class="upload-row"><span class="upload-icon">${icon("upload")}</span><span class="upload-copy"><strong>Process a CCTV clip</strong><span>Upload to Core and start YOLO for a zone</span></span><select class="upload-zone" id="upload-zone-input" aria-label="Zone for uploaded video">${state.cameras.map((camera) => `<option value="${camera.id}">${camera.id}</option>`).join("")}</select><label class="upload-button" for="video-input">Select</label><input class="file-input" id="video-input" type="file" accept="video/*" /></div></section>`;
 }
 function historyEntry(entry) { return `<button class="history-entry ${entry.severity}" data-event-camera="${entry.cameraId}"><time>${entry.time}</time><strong>${entry.cameraName}</strong><p>${entry.type} · ${entry.description}</p></button>`; }
 function analyticsPage() {
@@ -131,32 +245,58 @@ function analyticsPage() {
   return `<section class="page"><div class="page-header"><div><p class="eyebrow">EVENT ARCHIVE / 30 DAYS</p><h2>History</h2><p>Detection patterns across your feeds</p></div></div><div class="section-label"><h3>Most problematic feed</h3><span>Live ranking</span></div><article class="history-hero"><div class="hero-art">${cameraPreview(worst, false)}</div><div class="hero-copy"><div><h3>${worst.name}</h3><p>${worst.detectionType} · ${worst.density} people observed</p></div><span class="severity-badge">${titleForStatus(worst.status)}</span></div></article><div class="section-label"><h3>Detection history</h3><span>${state.history.length.toString().padStart(2, "0")} events</span></div><div class="history-timeline">${sorted.length ? sorted.map(historyEntry).join("") : '<div class="empty-state">No detection history yet.</div>'}</div></section>`;
 }
 function refreshPicker() { if (!state.refreshSheetOpen) return ""; const closing = state.refreshSheetClosing ? " closing" : ""; return `<div class="refresh-picker-backdrop${closing}" data-action="close-refresh"></div><section class="refresh-picker${closing}" aria-label="Choose Core refresh interval"><div class="refresh-picker-head"><div><p class="eyebrow">SYNC CONFIGURATION</p><h3>Core refresh</h3></div><button class="icon-button" data-action="close-refresh" aria-label="Close refresh interval selector">${icon("close")}</button></div><div class="refresh-options">${refreshOptions.map((option, index) => `<button class="refresh-option ${option.ms === state.refreshIntervalMs ? "selected" : ""}" data-refresh-ms="${option.ms}" style="--option-index:${index}"><span>${option.label}</span>${option.ms === state.refreshIntervalMs ? icon("check") : ""}</button>`).join("")}</div></section>`; }
-function settingsPage() { const notificationsLabel = state.priorityNotificationsEnabled ? "Enabled" : "Disabled"; return `<section class="page"><div class="page-header"><div><p class="eyebrow">SYSTEM CONFIGURATION</p><h2>Settings</h2><p>Minimal controls for this field node</p></div></div><div class="settings-list"><div class="settings-group"><h3>Notifications</h3><div class="settings-row"><span class="settings-icon">${icon("bell")}</span><span>Priority event alerts</span><small>${notificationsLabel}</small><button class="toggle ${state.priorityNotificationsEnabled ? "on" : ""}" data-action="toggle-priority" aria-pressed="${state.priorityNotificationsEnabled}" aria-label="Turn priority event alerts ${state.priorityNotificationsEnabled ? "off" : "on"}"><i></i></button></div></div><div class="settings-group"><h3>Video</h3><div class="settings-row"><span class="settings-icon">${icon("video")}</span><span>Input mode</span><small>Uploaded footage</small></div><button class="settings-row settings-action" data-action="open-refresh"><span class="settings-icon">${icon("activity")}</span><span>Core refresh</span><small>${refreshLabel()}</small><span class="row-chevron">${icon("arrow")}</span></button></div><div class="settings-group"><h3>Detection</h3><div class="settings-row"><span class="settings-icon">${icon("alert")}</span><span>Severity thresholds</span><small>Core managed</small></div></div><div class="settings-group"><h3>About</h3><div class="about-card"><strong>Aegis / Control room</strong>Version 1.0 · Industrial AI CCTV monitoring<br />API endpoint: ${API_BASE}</div></div></div>${refreshPicker()}</section>`; }
+function zoneSettingsCard(camera) { const yellow = camera.yellowThreshold || 50; const red = camera.redThreshold || 80; const capacity = camera.capacity || 100; return `<form class="zone-settings-card" data-zone-settings-form data-zone-id="${camera.id}"><div class="zone-settings-head"><div><strong>${camera.name}</strong><span class="zone-settings-current">${camera.id} · currently ${camera.density} people</span></div><span class="severity-badge severity-${severityFor(camera.status)}">${titleForStatus(camera.status)}</span></div><div class="threshold-grid"><label>Capacity<input name="capacity" type="number" min="1" value="${capacity}" required /></label><label>Yellow from<input name="yellow_threshold" type="number" min="1" value="${yellow}" required /></label><label>Red from<input name="red_threshold" type="number" min="1" value="${red}" required /></label></div><p class="threshold-help">Safe below ${yellow} · Yellow ${yellow}–${red - 1} · Red ${red}+</p><button class="secondary-button zone-save" type="submit">Save ${camera.id} limits</button></form>`; }
+function settingsPage() { const notificationsLabel = state.priorityNotificationsEnabled ? "Enabled" : "Disabled"; const telegramLabel = state.telegramConfigured ? "Configured" : "Not configured"; return `<section class="page"><div class="page-header"><div><p class="eyebrow">SYSTEM CONFIGURATION</p><h2>Settings</h2><p>Edit capacity and alert levels for every zone</p></div></div><div class="settings-list"><div class="settings-group"><h3>Notifications</h3><div class="settings-row"><span class="settings-icon">${icon("bell")}</span><span>Priority event alerts</span><small>${notificationsLabel}</small><button class="toggle ${state.priorityNotificationsEnabled ? "on" : ""}" data-action="toggle-priority" aria-pressed="${state.priorityNotificationsEnabled}" aria-label="Turn priority event alerts ${state.priorityNotificationsEnabled ? "off" : "on"}"><i></i></button></div><div class="settings-row"><span class="settings-icon">${icon("arrow")}</span><span>Telegram delivery</span><small>${telegramLabel}</small></div></div><div class="settings-group"><h3>Zone limits</h3><p class="settings-help">Red must be at or below capacity, and yellow must be lower than red.</p><div class="zone-settings-list">${state.cameras.map(zoneSettingsCard).join("")}</div></div><div class="settings-group"><h3>Video</h3><div class="settings-row"><span class="settings-icon">${icon("video")}</span><span>Input mode</span><small>Core MJPEG streams</small></div><button class="settings-row settings-action" data-action="open-refresh"><span class="settings-icon">${icon("activity")}</span><span>Core refresh</span><small>${refreshLabel()}</small><span class="row-chevron">${icon("arrow")}</span></button></div><div class="settings-group"><h3>About</h3><div class="about-card"><strong>Aegis / Control room</strong>Version 1.0 · Industrial AI CCTV monitoring<br />API endpoint: ${API_BASE}</div></div></div>${refreshPicker()}</section>`; }
 function reportPage() {
   if (state.reportSent) return `<section class="page"><div class="page-header"><div><p class="eyebrow">FIELD SUPPORT</p><h2>Report issue</h2></div></div><div class="success-panel"><span class="success-mark">✓</span><h3>Report submitted</h3><p>Thanks for helping us improve the control room.</p></div></section>`;
   const issues = ["Video not loading", "Detection seems incorrect", "Notification problem", "App performance problem", "Something else"];
   return `<section class="page"><div class="page-header"><div><p class="eyebrow">FIELD SUPPORT</p><h2>Report issue</h2><p>Tell us when the app itself needs attention.</p></div></div><form class="report-form" id="report-form"><div><label class="form-label">What went wrong?</label><div class="issue-options">${issues.map((issue, index) => `<label class="issue-option"><input type="radio" name="issue" value="${issue}" ${index === 0 ? "checked" : ""} /><span>${issue}</span></label>`).join("")}</div></div><div><label class="form-label" for="report-details">Additional detail <span>(optional)</span></label><textarea id="report-details" placeholder="Add a short note for the team..."></textarea></div><button class="primary-button submit-report" type="submit">Submit report ${icon("arrow")}</button></form></section>`;
 }
-function render() { document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.route === state.route)); content.innerHTML = state.route === "home" ? homePage() : state.route === "analytics" ? analyticsPage() : state.route === "settings" ? settingsPage() : reportPage(); bindPageEvents(); }
+function render() { document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.route === state.route)); const notificationDot = document.querySelector(".notification-dot"); if (notificationDot) notificationDot.hidden = !state.notifications.length; content.innerHTML = state.route === "home" ? homePage() : state.route === "analytics" ? analyticsPage() : state.route === "settings" ? settingsPage() : reportPage(); bindPageEvents(); }
 
 function openDetails(camera) {
   const severity = severityFor(camera.status);
   detailContent.innerHTML = `<div class="detail-header"><p class="eyebrow">CAMERA DETAIL / ${camera.id}</p><h2 id="detail-title">${camera.name}</h2><div class="detail-status" style="--severity:var(--${severity})"><i></i>${titleForStatus(camera.status)} // ${camera.status === "red" ? "Immediate attention" : camera.status === "yellow" ? "Monitor activity" : "No action required"}</div></div><div class="detail-feed-wrap severity-${severity}" style="margin-top:19px">${cameraPreview(camera, true)}</div><div class="detail-facts"><div class="detail-fact"><label>Detection</label><strong>${camera.detectionType}</strong></div><div class="detail-fact"><label>Timestamp</label><strong>${camera.timestamp}</strong></div><div class="detail-fact"><label>Location / source</label><strong>${camera.location || camera.videoSource}</strong></div><div class="detail-fact"><label>Density</label><strong>${camera.density} / ${camera.capacity || 100} people</strong></div></div><form class="density-form" id="density-form"><label for="density-value">Core density override <span>testing control</span></label><div><input id="density-value" type="number" min="0" value="${camera.density}" required /><button class="secondary-button" type="submit">Sync density</button></div></form><p class="detail-description">${camera.description}</p><div class="detail-actions"><button class="secondary-button" data-action="close-detail">Collapse view</button><button class="primary-button" data-action="open-history">View history ${icon("arrow")}</button></div>`;
   backdrop.hidden = false; requestAnimationFrame(() => { backdrop.classList.add("open"); detailModal.classList.add("open"); detailModal.setAttribute("aria-hidden", "false"); });
   detailContent.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => { if (button.dataset.action === "close-detail") closeDetails(); else { closeDetails(); state.route = "analytics"; render(); } }));
-  document.getElementById("density-form").addEventListener("submit", async (event) => { event.preventDefault(); const density = Number(document.getElementById("density-value").value); try { const updated = await CoreApi.updateDensity(camera.id, density); mergeZones([updated]); state.history.unshift({ cameraId: updated.id, cameraName: updated.name, severity: updated.status, type: "Crowd density", time: `Today, ${nowLabel()}`, description: `Core density synchronized at ${updated.density} people.` }); addNotification({ type: severityFor(updated.status), cameraId: updated.id, eventKey: `density-${updated.id}-${Date.now()}`, title: `${updated.name} density updated`, subtitle: `Core reports ${updated.density} people / status ${updated.status}.` }); MockDetectionStore.save(); render(); openDetails(state.cameras.find((item) => item.id === updated.id)); showToast("Core density synchronized"); } catch { showToast("Could not update Core density"); } });
+  document.getElementById("density-form").addEventListener("submit", async (event) => { event.preventDefault(); const density = Number(document.getElementById("density-value").value); try { const updated = await CoreApi.updateDensity(camera.id, density); mergeZones([updated]); state.history.unshift({ cameraId: updated.id, cameraName: updated.name, severity: updated.status, type: "Crowd density", time: `Today, ${nowLabel()}`, description: `Core density synchronized at ${updated.density} people.` }); DetectionStore.save(); render(); openDetails(state.cameras.find((item) => item.id === updated.id)); showToast("Core density synchronized"); } catch { showToast("Could not update Core density"); } });
 }
 function closeDetails() { detailModal.classList.remove("open"); detailModal.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!detailModal.classList.contains("open") && !notificationDrawer.classList.contains("open")) backdrop.hidden = true; }, 400); }
-function showNotifications() { notificationDrawer.innerHTML = `<div class="drawer-grabber"></div><div class="drawer-head"><div><p class="eyebrow">LIVE EVENT STREAM</p><h2 id="notifications-title">Notifications</h2></div><button class="icon-button" id="close-notifications" aria-label="Close notifications">${icon("close")}</button></div><div id="notification-list">${state.notifications.length ? state.notifications.map((event) => `<div class="drawer-event"><span class="event-icon ${event.type === "yellow" ? "yellow" : ""}">${icon(event.type === "red" ? "alert" : "arrow")}</span><span class="event-copy"><strong>${event.title}</strong><span>${event.subtitle}</span></span><time>${event.time}</time></div>`).join("") : '<div class="empty-state">No notifications yet.</div>'}</div>`; notificationDrawer.classList.add("open"); notificationDrawer.setAttribute("aria-hidden", "false"); backdrop.hidden = false; requestAnimationFrame(() => backdrop.classList.add("open")); document.getElementById("close-notifications").addEventListener("click", closeNotifications); }
+function showNotifications() { notificationDrawer.innerHTML = `<div class="drawer-grabber"></div><div class="drawer-head"><div><p class="eyebrow">LIVE EVENT STREAM</p><h2 id="notifications-title">Notifications</h2></div><button class="icon-button" id="close-notifications" aria-label="Close notifications">${icon("close")}</button></div><div id="notification-list">${state.notifications.length ? state.notifications.map((event) => `<div class="drawer-event"><span class="event-icon ${event.type === "yellow" ? "yellow" : event.type === "green" ? "green" : event.type === "route" ? "route" : ""}">${icon(event.type === "red" ? "alert" : "arrow")}</span><span class="event-copy"><strong>${event.title}</strong><span>${event.subtitle}</span></span><time>${event.time}</time></div>`).join("") : '<div class="empty-state">No notifications yet.</div>'}</div>`; notificationDrawer.classList.add("open"); notificationDrawer.setAttribute("aria-hidden", "false"); backdrop.hidden = false; requestAnimationFrame(() => backdrop.classList.add("open")); document.getElementById("close-notifications").addEventListener("click", closeNotifications); }
 function closeNotifications() { notificationDrawer.classList.remove("open"); notificationDrawer.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!notificationDrawer.classList.contains("open") && !detailModal.classList.contains("open")) backdrop.hidden = true; }, 400); }
 function showToast(message) { toast.textContent = message; toast.classList.add("show"); clearTimeout(showToast.timer); showToast.timer = setTimeout(() => toast.classList.remove("show"), 2800); }
 
 function bindPageEvents() {
   document.querySelectorAll(".camera-card").forEach((card) => { let timer; let longPressed = false; const open = () => { const camera = state.cameras.find((item) => item.id === card.dataset.cameraId); if (camera) openDetails(camera); }; card.addEventListener("pointerdown", () => { longPressed = false; timer = setTimeout(() => { longPressed = true; open(); }, 480); }); ["pointerup", "pointerleave", "pointercancel"].forEach((event) => card.addEventListener(event, () => clearTimeout(timer))); card.addEventListener("click", () => { if (!longPressed) open(); }); card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }); });
   document.querySelectorAll("[data-event-camera]").forEach((item) => item.addEventListener("click", () => { const camera = state.cameras.find((candidate) => candidate.id === item.dataset.eventCamera); if (camera) openDetails(camera); }));
-  const upload = document.getElementById("video-input"); if (upload) upload.addEventListener("change", (event) => { const file = event.target.files[0]; if (!file) return; const camera = { id: `UP${Date.now().toString().slice(-3)}`, name: file.name.replace(/\.[^/.]+$/, "").slice(0, 22) || "Uploaded footage", scene: "loading", detectionType: "Pending CV review", location: "Local upload", videoSource: "Browser session", timestamp: `Uploaded ${nowLabel()}`, description: "This footage is queued for the Core detection pipeline.", density: 0, status: "green", capacity: 100, videoUrl: URL.createObjectURL(file) }; state.cameras.push(camera); addNotification({ type: "green", cameraId: camera.id, title: "CCTV footage added", subtitle: `${camera.name} is ready for review.` }, { respectPreference: false }); render(); showToast("Footage added to active feeds"); });
+  document.querySelectorAll("[data-zone-settings-form]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    const formData = new FormData(form);
+    const settings = Object.fromEntries(["capacity", "yellow_threshold", "red_threshold"].map((key) => [key, Number(formData.get(key))]));
+    if (settings.yellow_threshold >= settings.red_threshold) { showToast("Yellow threshold must be lower than red"); return; }
+    if (settings.red_threshold > settings.capacity) { showToast("Red threshold cannot exceed capacity"); return; }
+    if (button) { button.disabled = true; button.textContent = "Saving…"; }
+    try {
+      const updated = await CoreApi.updateZoneSettings(form.dataset.zoneId, settings);
+      mergeZones([updated]);
+      await refreshCore();
+      showToast(`${updated.id} limits saved`);
+    } catch (error) {
+      showToast(`Could not save limits: ${error.message}`);
+      if (button) { button.disabled = false; button.textContent = `Save ${form.dataset.zoneId} limits`; }
+    }
+  }));
+  document.querySelectorAll("[data-zone-settings-form] input").forEach((input) => input.addEventListener("input", () => {
+    const form = input.form;
+    const yellow = Number(form.elements.yellow_threshold.value) || 0;
+    const red = Number(form.elements.red_threshold.value) || 0;
+    const help = form.querySelector(".threshold-help");
+    if (help) help.textContent = `Safe below ${yellow} · Yellow ${yellow}–${Math.max(yellow, red - 1)} · Red ${red}+`;
+  }));
+  const upload = document.getElementById("video-input"); if (upload) upload.addEventListener("change", async (event) => { const file = event.target.files[0]; if (!file) return; const zoneId = document.getElementById("upload-zone-input")?.value || "Z1"; upload.disabled = true; showToast(`Uploading ${file.name}…`); try { await CoreApi.uploadVideo(file, zoneId); await refreshCore(); showToast(`${zoneId} upload accepted; YOLO processing started`); } catch (error) { showToast(`Upload failed: ${error.message}`); } finally { upload.disabled = false; upload.value = ""; } });
   const accept = document.querySelector('[data-action="accept-route"]'); if (accept) accept.addEventListener("click", () => { state.selectedRoute = state.recommendation.to_zone; showToast(`Route ${state.selectedRoute} is now active`); render(); });
-  const priorityToggle = document.querySelector('[data-action="toggle-priority"]'); if (priorityToggle) priorityToggle.addEventListener("click", () => { state.priorityNotificationsEnabled = !state.priorityNotificationsEnabled; localStorage.setItem(PRIORITY_KEY, String(state.priorityNotificationsEnabled)); render(); showToast(`Priority alerts ${state.priorityNotificationsEnabled ? "enabled" : "disabled"}`); });
+  const priorityToggle = document.querySelector('[data-action="toggle-priority"]'); if (priorityToggle) priorityToggle.addEventListener("click", async () => { state.priorityNotificationsEnabled = !state.priorityNotificationsEnabled; localStorage.setItem(PRIORITY_KEY, String(state.priorityNotificationsEnabled)); if (state.priorityNotificationsEnabled && "Notification" in window && Notification.permission === "default") await Notification.requestPermission(); render(); showToast(`Priority alerts ${state.priorityNotificationsEnabled ? "enabled" : "disabled"}`); });
   const refreshRow = document.querySelector('[data-action="open-refresh"]'); if (refreshRow) refreshRow.addEventListener("click", () => { state.refreshSheetOpen = true; render(); });
   document.querySelectorAll('[data-action="close-refresh"]').forEach((closeRefresh) => closeRefresh.addEventListener("click", () => closeRefreshPicker()));
   document.querySelectorAll("[data-refresh-ms]").forEach((option) => option.addEventListener("click", () => { state.refreshIntervalMs = Number(option.dataset.refreshMs); localStorage.setItem(REFRESH_KEY, String(state.refreshIntervalMs)); startCoreRefreshTimer(); const label = refreshLabel(); closeRefreshPicker(() => showToast(`Core refresh set to ${label}`)); }));
@@ -171,7 +311,7 @@ document.getElementById("menu-button").addEventListener("click", () => showToast
 backdrop.addEventListener("click", () => { closeDetails(); closeNotifications(); });
 window.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDetails(); closeNotifications(); } });
 
-MockDetectionStore.load();
+DetectionStore.load();
 render();
 refreshCore();
 startCoreRefreshTimer();

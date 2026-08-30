@@ -1,35 +1,157 @@
-import asyncio
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
-from typing import Optional
+from uuid import uuid4
 
 import cv2
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response, StreamingResponse
+
+from . import zones
 
 router = APIRouter()
 
-VIDEO_SOURCE = str(Path(__file__).resolve().parent.parent.parent.parent / "videos" / "crowd.mp4")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+VIDEO_SOURCE = Path(os.getenv("AEGIS_VIDEO_SOURCE") or (PROJECT_ROOT / "videos" / "crowd.mp4"))
+DEFAULT_STREAM_ENABLED = os.getenv("AEGIS_DEFAULT_STREAM", "false").lower() in {"1", "true", "yes"}
+UPLOAD_DIR = PROJECT_ROOT / "videos" / "uploads"
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+camera_sources: dict[str, Path] = {}
+camera_source_names: dict[str, str] = {}
+detector_processes: dict[str, subprocess.Popen] = {}
 
 cameras = [
-    {"id": "CAM-01", "name": "Main Gate", "zone_id": "Z1", "status": "online"},
-    {"id": "CAM-02", "name": "North Corridor", "zone_id": "Z2", "status": "online"},
-    {"id": "CAM-03", "name": "Food Court", "zone_id": "Z3", "status": "online"},
-    {"id": "CAM-04", "name": "Exit", "zone_id": "Z4", "status": "online"},
+    {"id": "CAM-01", "name": "Main Gate", "zone_id": "Z1"},
+    {"id": "CAM-02", "name": "North Corridor", "zone_id": "Z2"},
+    {"id": "CAM-03", "name": "Food Court", "zone_id": "Z3"},
+    {"id": "CAM-04", "name": "Exit", "zone_id": "Z4"},
 ]
+
+
+def _camera(camera_id: str) -> dict:
+    camera = next((item for item in cameras if item["id"] == camera_id), None)
+    if camera is None:
+        raise HTTPException(status_code=404, detail={"error": "camera_not_found"})
+    return camera
+
+
+def _camera_for_zone(zone_id: str) -> dict:
+    camera = next((item for item in cameras if item["zone_id"] == zone_id), None)
+    if camera is None:
+        raise HTTPException(status_code=404, detail={"error": "zone_not_found"})
+    return camera
+
+
+def _source_for(camera: dict) -> Path | None:
+    return camera_sources.get(camera["id"], VIDEO_SOURCE if DEFAULT_STREAM_ENABLED else None)
 
 
 @router.get("/cameras")
 def list_cameras():
-    return cameras
+    result = []
+    for camera in cameras:
+        source = _source_for(camera)
+        zone = zones.get_zone(camera["zone_id"])
+        process = detector_processes.get(camera["zone_id"])
+        result.append(
+            {
+                **camera,
+                "status": "online" if source and source.exists() else "offline",
+                "source_available": bool(source and source.exists()),
+                "source_name": camera_source_names.get(camera["id"], source.name if source else "No video uploaded"),
+                "detection_process": "running" if process and process.poll() is None else "stopped",
+                "density": zone.density if zone else 0,
+                "zone_status": zone.status if zone else "green",
+                "stream_url": f"/video/stream/{camera['id']}",
+                "snapshot_url": f"/video/snapshot/{camera['id']}",
+            }
+        )
+    return result
 
 
-def _generate_mjpeg(source: str, max_fps: int = 24):
-    cap = cv2.VideoCapture(source)
+def _require_source(source: Path | None) -> None:
+    if source is None or not source.exists():
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "video_source_unavailable", "path": str(source) if source else None},
+        )
+
+
+def _launch_detector(source: Path, zone_id: str) -> subprocess.Popen | None:
+    """Start the existing CV publisher for an uploaded clip."""
+    if os.getenv("AEGIS_AUTOSTART_CV", "true").lower() in {"0", "false", "no"}:
+        return None
+
+    previous = detector_processes.get(zone_id)
+    if previous and previous.poll() is None:
+        previous.terminate()
+
+    venv_python = PROJECT_ROOT.parent / ".venv" / "Scripts" / "python.exe"
+    cv_python = Path(os.getenv("AEGIS_CV_PYTHON", str(venv_python if venv_python.exists() else sys.executable)))
+    command = [
+        str(cv_python),
+        "-u",
+        "-m",
+        "backend.cv.main",
+        str(source),
+        "--zone",
+        zone_id,
+        "--core-url",
+        os.getenv("AEGIS_CORE_URL", "http://127.0.0.1:8000"),
+        "--conf",
+        os.getenv("AEGIS_CV_CONF", "0.25"),
+        "--loop",
+    ]
+    process = subprocess.Popen(command, cwd=str(PROJECT_ROOT))
+    detector_processes[zone_id] = process
+    return process
+
+
+@router.post("/video/upload")
+async def upload_video(file: UploadFile = File(...), zone_id: str = Form("Z1")):
+    """Save an uploaded clip, switch the zone stream, and start YOLO."""
+    camera = _camera_for_zone(zone_id)
+    suffix = Path(file.filename or "").suffix.lower()
+    allowed_suffixes = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+    if suffix not in allowed_suffixes and not (file.content_type or "").startswith("video/"):
+        raise HTTPException(status_code=415, detail={"error": "video_file_required"})
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    destination = UPLOAD_DIR / f"{uuid4().hex}{suffix or '.mp4'}"
+    try:
+        with destination.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                output.write(chunk)
+                if output.tell() > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail={"error": "video_file_too_large"})
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    camera_sources[camera["id"]] = destination
+    camera_source_names[camera["id"]] = file.filename or destination.name
+    process = _launch_detector(destination, zone_id)
+    return {
+        "camera_id": camera["id"],
+        "zone_id": zone_id,
+        "file_name": file.filename or destination.name,
+        "stream_url": f"/video/stream/{camera['id']}",
+        "snapshot_url": f"/video/snapshot/{camera['id']}",
+        "process_started": bool(process and process.poll() is None),
+        "message": "Video uploaded; YOLO processing started for this zone.",
+    }
+
+
+def _generate_mjpeg(source: str | Path, max_fps: int = 24):
+    cap = cv2.VideoCapture(str(source))
     if not cap.isOpened():
         return
 
-    delay = 1.0 / max_fps
+    delay = 1.0 / max(1, max_fps)
     try:
         while True:
             ret, frame = cap.read()
@@ -37,13 +159,13 @@ def _generate_mjpeg(source: str, max_fps: int = 24):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 continue
 
-            _, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
-            frame_bytes = buffer.tobytes()
-
+            encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if not encoded:
+                continue
             yield (
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n\r\n"
-                + frame_bytes
+                + buffer.tobytes()
                 + b"\r\n"
             )
             time.sleep(delay)
@@ -53,15 +175,11 @@ def _generate_mjpeg(source: str, max_fps: int = 24):
 
 @router.get("/video/stream/{camera_id}")
 def video_stream(camera_id: str):
-    cam = next((c for c in cameras if c["id"] == camera_id), None)
-    if not cam:
-        raise HTTPException(status_code=404, detail={"error": "camera_not_found"})
-
-    if not Path(VIDEO_SOURCE).exists():
-        raise HTTPException(status_code=503, detail={"error": "video_source_unavailable"})
-
+    camera = _camera(camera_id)
+    source = _source_for(camera)
+    _require_source(source)
     return StreamingResponse(
-        _generate_mjpeg(VIDEO_SOURCE),
+        _generate_mjpeg(source),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -73,26 +191,19 @@ def video_stream(camera_id: str):
 
 @router.get("/video/snapshot/{camera_id}")
 def video_snapshot(camera_id: str):
-    cam = next((c for c in cameras if c["id"] == camera_id), None)
-    if not cam:
-        raise HTTPException(status_code=404, detail={"error": "camera_not_found"})
+    camera = _camera(camera_id)
+    source = _source_for(camera)
+    _require_source(source)
 
-    if not Path(VIDEO_SOURCE).exists():
-        raise HTTPException(status_code=503, detail={"error": "video_source_unavailable"})
-
-    cap = cv2.VideoCapture(VIDEO_SOURCE)
+    cap = cv2.VideoCapture(str(source))
     if not cap.isOpened():
         raise HTTPException(status_code=503, detail={"error": "video_source_unavailable"})
-
     ret, frame = cap.read()
     cap.release()
-
     if not ret:
         raise HTTPException(status_code=503, detail={"error": "frame_read_failed"})
 
-    _, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return StreamingResponse(
-        iter([buffer.tobytes()]),
-        media_type="image/jpeg",
-        headers={"Cache-Control": "no-cache"},
-    )
+    encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not encoded:
+        raise HTTPException(status_code=503, detail={"error": "frame_encode_failed"})
+    return Response(content=buffer.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
