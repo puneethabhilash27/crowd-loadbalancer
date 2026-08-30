@@ -10,6 +10,20 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="styles.css" />
+    <script>
+      (() => {
+        try {
+          const valid = (value, choices, fallback) => choices.includes(value) ? value : fallback;
+          document.documentElement.dataset.theme = valid(localStorage.getItem("aegis-theme"), ["dark", "light"], "dark");
+          document.documentElement.dataset.accent = valid(localStorage.getItem("aegis-accent"), ["blue", "purple", "teal", "orange"], "teal");
+          document.documentElement.dataset.density = valid(localStorage.getItem("aegis-density"), ["compact", "comfortable"], "comfortable");
+        } catch (_) {
+          document.documentElement.dataset.theme = "dark";
+          document.documentElement.dataset.accent = "teal";
+          document.documentElement.dataset.density = "comfortable";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div class="app-shell">
@@ -22,10 +36,39 @@
           </div>
         </div>
         <div class="top-actions">
+          <button class="icon-button" id="appearance-button" aria-label="Open appearance controls" aria-expanded="false" aria-controls="appearance-popover"><span class="appearance-icon" data-icon="sun"></span></button>
           <button class="icon-button" id="notifications-button" aria-label="Open notifications"><span data-icon="bell"></span><b class="notification-dot"></b></button>
           <button class="icon-button" id="menu-button" aria-label="Open system menu"><span data-icon="menu"></span></button>
         </div>
       </header>
+
+      <section class="appearance-popover" id="appearance-popover" aria-label="Appearance controls" hidden>
+        <div class="appearance-popover-head"><div><p class="eyebrow">DISPLAY PREFERENCES</p><h2>Appearance</h2></div><span class="appearance-status">Local</span></div>
+        <div class="appearance-section">
+          <span class="appearance-label">Theme</span>
+          <div class="segmented-control" role="group" aria-label="Theme">
+            <button type="button" data-theme-option="dark">Dark</button>
+            <button type="button" data-theme-option="light">Light</button>
+          </div>
+        </div>
+        <div class="appearance-section">
+          <span class="appearance-label">Accent</span>
+          <div class="accent-options" role="group" aria-label="Accent color">
+            <button type="button" class="accent-option" data-accent-option="blue" aria-label="Use blue accent"><i></i><span>Blue</span></button>
+            <button type="button" class="accent-option" data-accent-option="purple" aria-label="Use purple accent"><i></i><span>Purple</span></button>
+            <button type="button" class="accent-option" data-accent-option="teal" aria-label="Use teal accent"><i></i><span>Teal</span></button>
+            <button type="button" class="accent-option" data-accent-option="orange" aria-label="Use orange accent"><i></i><span>Orange</span></button>
+          </div>
+        </div>
+        <div class="appearance-section">
+          <span class="appearance-label">View density</span>
+          <div class="segmented-control" role="group" aria-label="View density">
+            <button type="button" data-density-option="comfortable">Comfortable</button>
+            <button type="button" data-density-option="compact">Compact</button>
+          </div>
+        </div>
+        <p class="appearance-hint">Preferences are saved on this device.</p>
+      </section>
 
       <main id="app-content" tabindex="-1"></main>
 

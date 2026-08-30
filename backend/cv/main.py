@@ -84,6 +84,7 @@ def run_pipeline(
     *,
     display: bool = False,
     send_interval: float = 1.0,
+    inference_stride: int = 1,
     max_frames: int | None = None,
     loop_video: bool = False,
 ):
@@ -101,6 +102,8 @@ def run_pipeline(
     failed_updates = 0
     last_sent_count = None
     last_attempt = 0.0
+    last_detections = np.empty((0, 5), dtype=np.float32)
+    stride = max(1, int(inference_stride))
 
     try:
         while True:
@@ -112,9 +115,13 @@ def run_pipeline(
                 continue
 
             frame_count += 1
-            detections = detector.detect(frame)
-            if detections is None:
-                detections = np.empty((0, 5), dtype=np.float32)
+            if frame_count == 1 or (frame_count - 1) % stride == 0:
+                detections = detector.detect(frame)
+                if detections is None:
+                    detections = np.empty((0, 5), dtype=np.float32)
+                last_detections = detections
+            else:
+                detections = last_detections
             count = len(detections)
             now = time.monotonic()
             if last_sent_count != count and now - last_attempt >= send_interval:
@@ -153,6 +160,7 @@ def main():
     parser.add_argument("--model", default=str(Path(__file__).with_name("yolov8n.pt")))
     parser.add_argument("--conf", type=float, default=0.35)
     parser.add_argument("--send-interval", type=float, default=1.0)
+    parser.add_argument("--inference-stride", type=int, default=1, help="Run YOLO once per N frames; 1 analyzes every frame")
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--loop", action="store_true", help="Loop an MP4 at EOF")
     parser.add_argument("--display", action="store_true", help="Show the annotated OpenCV window")
@@ -167,6 +175,7 @@ def main():
         detector,
         display=args.display,
         send_interval=args.send_interval,
+        inference_stride=args.inference_stride,
         max_frames=args.max_frames,
         loop_video=args.loop,
     )

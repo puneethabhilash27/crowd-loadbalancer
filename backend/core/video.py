@@ -18,6 +18,9 @@ VIDEO_SOURCE = Path(os.getenv("AEGIS_VIDEO_SOURCE") or (PROJECT_ROOT / "videos" 
 DEFAULT_STREAM_ENABLED = os.getenv("AEGIS_DEFAULT_STREAM", "false").lower() in {"1", "true", "yes"}
 UPLOAD_DIR = PROJECT_ROOT / "videos" / "uploads"
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+STREAM_MAX_FPS = max(1, int(os.getenv("AEGIS_STREAM_MAX_FPS", "15")))
+STREAM_MAX_WIDTH = max(320, int(os.getenv("AEGIS_STREAM_MAX_WIDTH", "960")))
+STREAM_JPEG_QUALITY = min(95, max(40, int(os.getenv("AEGIS_STREAM_JPEG_QUALITY", "65"))))
 camera_sources: dict[str, Path] = {}
 camera_source_names: dict[str, str] = {}
 detector_processes: dict[str, subprocess.Popen] = {}
@@ -102,6 +105,8 @@ def _launch_detector(source: Path, zone_id: str) -> subprocess.Popen | None:
         os.getenv("AEGIS_CORE_URL", "http://127.0.0.1:8000"),
         "--conf",
         os.getenv("AEGIS_CV_CONF", "0.25"),
+        "--inference-stride",
+        os.getenv("AEGIS_CV_INFERENCE_STRIDE", "3"),
         "--loop",
     ]
     process = subprocess.Popen(command, cwd=str(PROJECT_ROOT))
@@ -146,20 +151,34 @@ async def upload_video(file: UploadFile = File(...), zone_id: str = Form("Z1")):
     }
 
 
-def _generate_mjpeg(source: str | Path, max_fps: int = 24):
+def _generate_mjpeg(source: str | Path, max_fps: int = STREAM_MAX_FPS):
     cap = cv2.VideoCapture(str(source))
     if not cap.isOpened():
         return
 
-    delay = 1.0 / max(1, max_fps)
+    source_fps = cap.get(cv2.CAP_PROP_FPS)
+    target_fps = min(max(1, max_fps), source_fps) if source_fps and source_fps > 0 else max(1, max_fps)
+    frame_step = max(1, round(source_fps / target_fps)) if source_fps and source_fps > 0 else 1
+    frame_index = 0
+    last_emit = time.monotonic()
     try:
         while True:
             ret, frame = cap.read()
             if not ret:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                frame_index = 0
                 continue
 
-            encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            frame_index += 1
+            if frame_step > 1 and (frame_index - 1) % frame_step != 0:
+                continue
+
+            height, width = frame.shape[:2]
+            if width > STREAM_MAX_WIDTH:
+                scaled_height = max(1, round(height * STREAM_MAX_WIDTH / width))
+                frame = cv2.resize(frame, (STREAM_MAX_WIDTH, scaled_height), interpolation=cv2.INTER_AREA)
+
+            encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, STREAM_JPEG_QUALITY])
             if not encoded:
                 continue
             yield (
@@ -168,7 +187,9 @@ def _generate_mjpeg(source: str | Path, max_fps: int = 24):
                 + buffer.tobytes()
                 + b"\r\n"
             )
-            time.sleep(delay)
+            elapsed = time.monotonic() - last_emit
+            time.sleep(max(0, (1.0 / target_fps) - elapsed))
+            last_emit = time.monotonic()
     finally:
         cap.release()
 

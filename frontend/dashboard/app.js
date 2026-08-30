@@ -9,6 +9,20 @@ const API_BASE = window.AEGIS_API_BASE || localStorage.getItem("aegis-api-base")
 const STORAGE_KEY = "aegis-detection-history";
 const PRIORITY_KEY = "aegis-priority-notifications";
 const REFRESH_KEY = "aegis-core-refresh-ms";
+const THEME_KEY = "aegis-theme";
+const ACCENT_KEY = "aegis-accent";
+const DENSITY_KEY = "aegis-density";
+const DASHBOARD_VISIBILITY_KEY = "aegis-dashboard-visibility";
+const validThemes = ["dark", "light"];
+const validAccents = ["blue", "purple", "teal", "orange"];
+const validDensities = ["compact", "comfortable"];
+const defaultDashboardVisibility = { recommendation: true, events: true, upload: true };
+const readPreference = (key, choices, fallback) => { const value = localStorage.getItem(key); return choices.includes(value) ? value : fallback; };
+let storedDashboardVisibility = { ...defaultDashboardVisibility };
+try {
+  const parsedVisibility = JSON.parse(localStorage.getItem(DASHBOARD_VISIBILITY_KEY) || "null");
+  if (parsedVisibility && typeof parsedVisibility === "object") storedDashboardVisibility = { ...defaultDashboardVisibility, ...Object.fromEntries(Object.keys(defaultDashboardVisibility).map((key) => [key, parsedVisibility[key] !== false])) };
+} catch (_) { /* Use defaults when browser storage is unavailable or malformed. */ }
 const refreshOptions = [
   { ms: 5000, label: "5 seconds" },
   { ms: 15000, label: "15 seconds" },
@@ -36,6 +50,8 @@ const iconPaths = {
   check: '<path d="m5 12 4 4L19 6"/>',
   refresh: '<path d="M20 11a8.1 8.1 0 0 0-14.9-3L3 11m0-5v5h5M4 13a8.1 8.1 0 0 0 14.9 3L21 13m0 5v-5h-5"/>',
   video: '<rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-2v8l-4-2z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+  moon: '<path d="M20.4 15.6A8.5 8.5 0 0 1 8.4 3.6 8.5 8.5 0 1 0 20.4 15.6z"/>',
   gear: '<path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.42 1.42-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2v-.48a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06-1.42-1.42.06-.06A1.7 1.7 0 0 0 9.4 15a1.7 1.7 0 0 0-1.56-1.03H7v-2h.84A1.7 1.7 0 0 0 9.4 11a1.7 1.7 0 0 0-.34-1.88L9 9.06l1.42-1.42.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 13.39 6.5V6h2v.5a1.7 1.7 0 0 0 1.03 1.54 1.7 1.7 0 0 0 1.88-.34l.06-.06 1.42 1.42-.06.06a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 20.94 12H21v2h-.06A1.7 1.7 0 0 0 19.4 15z"/>'
 };
 
@@ -51,13 +67,70 @@ const cameraSeed = [
   { id: "Z4", name: "Zone 4", scene: "vault", density: 0, status: "green", detectionType: "YOLO person count", location: "Core zone Z4", description: "Waiting for the CCTV detection pipeline.", timestamp: "Not reported", videoSource: "Core zone Z4" }
 ];
 
-const state = { route: "home", cameras: cameraSeed.map((camera) => ({ ...camera, capacity: 100 })), history: [], notifications: [], notificationsHydrated: false, recommendation: null, apiOnline: false, telegramConfigured: false, reportSent: false, selectedRoute: null, loading: true, priorityNotificationsEnabled: storedPriority !== "false", refreshIntervalMs: refreshOptions.some((option) => option.ms === storedRefresh) ? storedRefresh : 5000, refreshSheetOpen: false, refreshSheetClosing: false, refreshing: false, refreshCompletedAt: 0 };
+const state = { route: "home", cameras: cameraSeed.map((camera) => ({ ...camera, capacity: 50 })), history: [], notifications: [], notificationsHydrated: false, recommendation: null, apiOnline: false, telegramConfigured: false, reportSent: false, selectedRoute: null, loading: true, priorityNotificationsEnabled: storedPriority !== "false", refreshIntervalMs: refreshOptions.some((option) => option.ms === storedRefresh) ? storedRefresh : 5000, refreshSheetOpen: false, refreshSheetClosing: false, refreshing: false, refreshCompletedAt: 0, theme: readPreference(THEME_KEY, validThemes, "dark"), accent: readPreference(ACCENT_KEY, validAccents, "teal"), density: readPreference(DENSITY_KEY, validDensities, "comfortable"), dashboardVisibility: storedDashboardVisibility, dashboardCustomizerOpen: false, appearanceOpen: false };
 const content = document.getElementById("app-content");
 const backdrop = document.getElementById("modal-backdrop");
 const detailModal = document.getElementById("detail-modal");
 const detailContent = document.getElementById("detail-content");
 const notificationDrawer = document.getElementById("notification-drawer");
 const toast = document.getElementById("toast");
+const appearanceButton = document.getElementById("appearance-button");
+const appearancePopover = document.getElementById("appearance-popover");
+
+function applyPreferences() {
+  document.documentElement.dataset.theme = state.theme;
+  document.documentElement.dataset.accent = state.accent;
+  document.documentElement.dataset.density = state.density;
+  document.documentElement.dataset.showRecommendation = String(dashboardSectionVisible("recommendation"));
+  document.documentElement.dataset.showEvents = String(dashboardSectionVisible("events"));
+  document.documentElement.dataset.showUpload = String(dashboardSectionVisible("upload"));
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor) themeColor.setAttribute("content", state.theme === "light" ? "#eef4f1" : "#07100e");
+  syncAppearanceControls();
+}
+function persistPreference(key, value) { localStorage.setItem(key, value); }
+function syncAppearanceControls() {
+  if (!appearanceButton || !appearancePopover) return;
+  appearanceButton.setAttribute("aria-label", `${state.appearanceOpen ? "Close" : "Open"} appearance controls`);
+  appearanceButton.setAttribute("aria-expanded", String(state.appearanceOpen));
+  appearanceButton.classList.toggle("active", state.appearanceOpen);
+  const appearanceIcon = appearanceButton.querySelector(".appearance-icon");
+  if (appearanceIcon) appearanceIcon.innerHTML = icon(state.theme === "dark" ? "sun" : "moon");
+  appearancePopover.hidden = !state.appearanceOpen;
+  appearancePopover.querySelectorAll("[data-theme-option]").forEach((button) => { const selected = button.dataset.themeOption === state.theme; button.classList.toggle("selected", selected); button.setAttribute("aria-pressed", String(selected)); });
+  appearancePopover.querySelectorAll("[data-accent-option]").forEach((button) => { const selected = button.dataset.accentOption === state.accent; button.classList.toggle("selected", selected); button.setAttribute("aria-pressed", String(selected)); });
+  appearancePopover.querySelectorAll("[data-density-option]").forEach((button) => { const selected = button.dataset.densityOption === state.density; button.classList.toggle("selected", selected); button.setAttribute("aria-pressed", String(selected)); });
+}
+function setAppearancePreference(type, value) {
+  if (type === "theme" && validThemes.includes(value)) { state.theme = value; persistPreference(THEME_KEY, value); }
+  if (type === "accent" && validAccents.includes(value)) { state.accent = value; persistPreference(ACCENT_KEY, value); }
+  if (type === "density" && validDensities.includes(value)) { state.density = value; persistPreference(DENSITY_KEY, value); }
+  applyPreferences();
+}
+function dashboardSectionVisible(section) { return state.dashboardVisibility[section] !== false; }
+function dashboardCustomizer() {
+  const labels = { recommendation: "Route recommendations", events: "Priority events", upload: "CCTV clip upload" };
+  return `<div class="dashboard-customizer"><p class="settings-help">Choose which non-essential sections appear on the Monitoring page. Nothing is hidden by default.</p>${Object.entries(labels).map(([key, label]) => `<button class="visibility-option" type="button" data-dashboard-section="${key}" aria-pressed="${dashboardSectionVisible(key)}"><span>${label}</span><small>${dashboardSectionVisible(key) ? "Visible" : "Hidden"}</small><i></i></button>`).join("")}</div>`;
+}
+function mountDashboardCustomizer() {
+  if (state.route !== "settings") return;
+  const list = content.querySelector(".settings-list");
+  if (!list || list.querySelector(".dashboard-visibility-group")) return;
+  const visibleCount = Object.values(state.dashboardVisibility).filter(Boolean).length;
+  const group = document.createElement("div");
+  group.className = "settings-group dashboard-visibility-group";
+  group.innerHTML = `<h3>Dashboard</h3><button class="settings-row settings-action" data-action="toggle-customize" aria-expanded="${state.dashboardCustomizerOpen}"><span class="settings-icon">${icon("sliders")}</span><span>Customize dashboard</span><small>${visibleCount} of 3 visible</small><span class="row-chevron">${icon("arrow")}</span></button>${state.dashboardCustomizerOpen ? dashboardCustomizer() : ""}`;
+  list.insertBefore(group, list.children[1] || null);
+  group.querySelector('[data-action="toggle-customize"]').addEventListener("click", () => { state.dashboardCustomizerOpen = !state.dashboardCustomizerOpen; render(); });
+  group.querySelectorAll("[data-dashboard-section]").forEach((button) => button.addEventListener("click", () => {
+    const section = button.dataset.dashboardSection;
+    state.dashboardVisibility[section] = !dashboardSectionVisible(section);
+    persistPreference(DASHBOARD_VISIBILITY_KEY, JSON.stringify(state.dashboardVisibility));
+    applyPreferences();
+    render();
+    showToast(`${button.querySelector("span").textContent} ${dashboardSectionVisible(section) ? "shown" : "hidden"}`);
+  }));
+}
 
 const DetectionStore = {
   load() {
@@ -136,7 +209,7 @@ function cameraPreview(camera, detail = false) {
   if (camera.videoUrl) return `<img class="${detail ? "detail-feed feed-video" : "feed-video"}" src="${camera.videoUrl}" alt="Live CCTV feed for ${camera.name}" onerror="this.onerror=null;this.src='${camera.snapshotUrl || ""}'"><div class="feed-overlay"><span>${camera.cameraId || camera.id} / LIVE</span><span class="rec">REC</span></div>`;
   return `<div class="${detail ? "detail-feed feed-art" : "feed-art"}" data-scene="${camera.scene}"><div class="feed-grid"></div><div class="feed-scan"></div><div class="feed-overlay"><span>${camera.id} / LIVE</span><span class="rec">REC</span></div></div>`;
 }
-function cameraCard(camera) { const severity = severityFor(camera.status); return `<article class="camera-card" data-camera-id="${camera.id}" tabindex="0" aria-label="${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details"><div class="camera-visual severity-${severity}"><span class="severity-dot" aria-hidden="true"></span><div class="camera-feed" data-video-url="${camera.videoUrl || ""}">${cameraPreview(camera)}</div></div><p class="camera-name">${camera.name}</p><p class="camera-meta">${titleForStatus(camera.status)} // ${camera.id} // ${camera.density} / ${camera.capacity} people</p></article>`; }
+function cameraCard(camera) { const severity = severityFor(camera.status); const occupancy = Math.min(100, Math.round((camera.density / Math.max(camera.capacity || 50, 1)) * 100)); return `<article class="camera-card" data-camera-id="${camera.id}" tabindex="0" aria-label="${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details"><div class="camera-visual severity-${severity}"><span class="severity-dot" aria-hidden="true"></span><div class="camera-feed" data-video-url="${camera.videoUrl || ""}">${cameraPreview(camera)}</div></div><p class="camera-name">${camera.name}</p><p class="camera-meta"><span class="camera-status-label severity-${severity}">${titleForStatus(camera.status)}</span> // ${camera.id} // <span class="camera-count" data-count="${camera.density}">${camera.density}</span> / ${camera.capacity} people</p><div class="occupancy-track" role="progressbar" aria-label="${camera.name} occupancy" aria-valuemin="0" aria-valuemax="${camera.capacity}" aria-valuenow="${camera.density}"><span class="occupancy-fill severity-${severity}" style="width:${occupancy}%"></span></div></article>`; }
 
 function bindEventCameraItems(root = content) {
   root.querySelectorAll("[data-event-camera]").forEach((item) => item.addEventListener("click", () => {
@@ -152,6 +225,23 @@ function bindRouteAction(root = content) {
     showToast(`Route ${state.selectedRoute} is now active`);
     syncHomeLiveDom();
   });
+}
+
+function animateCount(element, nextValue) {
+  const next = Number(nextValue) || 0;
+  const current = Number(element.dataset.count ?? element.textContent) || 0;
+  if (current === next) return;
+  if (element._countAnimation) cancelAnimationFrame(element._countAnimation);
+  const started = performance.now();
+  const duration = 420;
+  const tick = (now) => {
+    const progress = Math.min(1, (now - started) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    element.textContent = Math.round(current + (next - current) * eased);
+    if (progress < 1) element._countAnimation = requestAnimationFrame(tick);
+    else { element.dataset.count = String(next); element.classList.remove("value-updated"); void element.offsetWidth; element.classList.add("value-updated"); }
+  };
+  element._countAnimation = requestAnimationFrame(tick);
 }
 
 function syncHomeLiveDom() {
@@ -179,8 +269,14 @@ function syncHomeLiveDom() {
         feed.dataset.videoUrl = desiredUrl;
       }
     }
-    const meta = card.querySelector(".camera-meta");
-    if (meta) meta.textContent = `${titleForStatus(camera.status)} // ${camera.id} // ${camera.density} / ${camera.capacity} people`;
+    const statusLabel = card.querySelector(".camera-status-label");
+    if (statusLabel) { statusLabel.className = `camera-status-label severity-${severityFor(camera.status)}`; statusLabel.textContent = titleForStatus(camera.status); }
+    const count = card.querySelector(".camera-count");
+    if (count) animateCount(count, camera.density);
+    const occupancy = card.querySelector(".occupancy-fill");
+    if (occupancy) { occupancy.className = `occupancy-fill severity-${severityFor(camera.status)}`; occupancy.style.width = `${Math.min(100, Math.round((camera.density / Math.max(camera.capacity || 50, 1)) * 100))}%`; }
+    const track = card.querySelector(".occupancy-track");
+    if (track) { track.setAttribute("aria-valuemax", String(camera.capacity || 50)); track.setAttribute("aria-valuenow", String(camera.density)); }
     card.setAttribute("aria-label", `${camera.name}, ${titleForStatus(camera.status)}. Press and hold for details`);
   });
 
@@ -197,8 +293,8 @@ function syncHomeLiveDom() {
 
   const recommendation = home.querySelector("#route-recommendation");
   if (recommendation) {
-    recommendation.innerHTML = recommendationBlock();
-    bindRouteAction(recommendation);
+    const nextRecommendation = recommendationBlock();
+    if (recommendation.innerHTML !== nextRecommendation) { recommendation.innerHTML = nextRecommendation; bindRouteAction(recommendation); }
   }
   const eventList = home.querySelector("#priority-event-list");
   if (eventList) {
@@ -245,7 +341,7 @@ function analyticsPage() {
   return `<section class="page"><div class="page-header"><div><p class="eyebrow">EVENT ARCHIVE / 30 DAYS</p><h2>History</h2><p>Detection patterns across your feeds</p></div></div><div class="section-label"><h3>Most problematic feed</h3><span>Live ranking</span></div><article class="history-hero"><div class="hero-art">${cameraPreview(worst, false)}</div><div class="hero-copy"><div><h3>${worst.name}</h3><p>${worst.detectionType} · ${worst.density} people observed</p></div><span class="severity-badge">${titleForStatus(worst.status)}</span></div></article><div class="section-label"><h3>Detection history</h3><span>${state.history.length.toString().padStart(2, "0")} events</span></div><div class="history-timeline">${sorted.length ? sorted.map(historyEntry).join("") : '<div class="empty-state">No detection history yet.</div>'}</div></section>`;
 }
 function refreshPicker() { if (!state.refreshSheetOpen) return ""; const closing = state.refreshSheetClosing ? " closing" : ""; return `<div class="refresh-picker-backdrop${closing}" data-action="close-refresh"></div><section class="refresh-picker${closing}" aria-label="Choose Core refresh interval"><div class="refresh-picker-head"><div><p class="eyebrow">SYNC CONFIGURATION</p><h3>Core refresh</h3></div><button class="icon-button" data-action="close-refresh" aria-label="Close refresh interval selector">${icon("close")}</button></div><div class="refresh-options">${refreshOptions.map((option, index) => `<button class="refresh-option ${option.ms === state.refreshIntervalMs ? "selected" : ""}" data-refresh-ms="${option.ms}" style="--option-index:${index}"><span>${option.label}</span>${option.ms === state.refreshIntervalMs ? icon("check") : ""}</button>`).join("")}</div></section>`; }
-function zoneSettingsCard(camera) { const yellow = camera.yellowThreshold || 50; const red = camera.redThreshold || 80; const capacity = camera.capacity || 100; return `<form class="zone-settings-card" data-zone-settings-form data-zone-id="${camera.id}"><div class="zone-settings-head"><div><strong>${camera.name}</strong><span class="zone-settings-current">${camera.id} · currently ${camera.density} people</span></div><span class="severity-badge severity-${severityFor(camera.status)}">${titleForStatus(camera.status)}</span></div><div class="threshold-grid"><label>Capacity<input name="capacity" type="number" min="1" value="${capacity}" required /></label><label>Yellow from<input name="yellow_threshold" type="number" min="1" value="${yellow}" required /></label><label>Red from<input name="red_threshold" type="number" min="1" value="${red}" required /></label></div><p class="threshold-help">Safe below ${yellow} · Yellow ${yellow}–${red - 1} · Red ${red}+</p><button class="secondary-button zone-save" type="submit">Save ${camera.id} limits</button></form>`; }
+function zoneSettingsCard(camera) { const yellow = camera.yellowThreshold || 50; const red = camera.redThreshold || 80; const capacity = camera.capacity || 50; return `<form class="zone-settings-card" data-zone-settings-form data-zone-id="${camera.id}"><div class="zone-settings-head"><div><strong>${camera.name}</strong><span class="zone-settings-current">${camera.id} · currently ${camera.density} people</span></div><span class="severity-badge severity-${severityFor(camera.status)}">${titleForStatus(camera.status)}</span></div><div class="threshold-grid"><label>Capacity<input name="capacity" type="number" min="1" value="${capacity}" required /></label><label>Yellow from<input name="yellow_threshold" type="number" min="1" value="${yellow}" required /></label><label>Red from<input name="red_threshold" type="number" min="1" value="${red}" required /></label></div><p class="threshold-help">Safe below ${yellow} · Yellow ${yellow}–${red - 1} · Red ${red}+</p><button class="secondary-button zone-save" type="submit">Save ${camera.id} limits</button></form>`; }
 function settingsPage() { const notificationsLabel = state.priorityNotificationsEnabled ? "Enabled" : "Disabled"; const telegramLabel = state.telegramConfigured ? "Configured" : "Not configured"; return `<section class="page"><div class="page-header"><div><p class="eyebrow">SYSTEM CONFIGURATION</p><h2>Settings</h2><p>Edit capacity and alert levels for every zone</p></div></div><div class="settings-list"><div class="settings-group"><h3>Notifications</h3><div class="settings-row"><span class="settings-icon">${icon("bell")}</span><span>Priority event alerts</span><small>${notificationsLabel}</small><button class="toggle ${state.priorityNotificationsEnabled ? "on" : ""}" data-action="toggle-priority" aria-pressed="${state.priorityNotificationsEnabled}" aria-label="Turn priority event alerts ${state.priorityNotificationsEnabled ? "off" : "on"}"><i></i></button></div><div class="settings-row"><span class="settings-icon">${icon("arrow")}</span><span>Telegram delivery</span><small>${telegramLabel}</small></div></div><div class="settings-group"><h3>Zone limits</h3><p class="settings-help">Red must be at or below capacity, and yellow must be lower than red.</p><div class="zone-settings-list">${state.cameras.map(zoneSettingsCard).join("")}</div></div><div class="settings-group"><h3>Video</h3><div class="settings-row"><span class="settings-icon">${icon("video")}</span><span>Input mode</span><small>Core MJPEG streams</small></div><button class="settings-row settings-action" data-action="open-refresh"><span class="settings-icon">${icon("activity")}</span><span>Core refresh</span><small>${refreshLabel()}</small><span class="row-chevron">${icon("arrow")}</span></button></div><div class="settings-group"><h3>About</h3><div class="about-card"><strong>Aegis / Control room</strong>Version 1.0 · Industrial AI CCTV monitoring<br />API endpoint: ${API_BASE}</div></div></div>${refreshPicker()}</section>`; }
 function reportPage() {
   if (state.reportSent) return `<section class="page"><div class="page-header"><div><p class="eyebrow">FIELD SUPPORT</p><h2>Report issue</h2></div></div><div class="success-panel"><span class="success-mark">✓</span><h3>Report submitted</h3><p>Thanks for helping us improve the control room.</p></div></section>`;
@@ -256,7 +352,7 @@ function render() { document.querySelectorAll(".nav-item").forEach((item) => ite
 
 function openDetails(camera) {
   const severity = severityFor(camera.status);
-  detailContent.innerHTML = `<div class="detail-header"><p class="eyebrow">CAMERA DETAIL / ${camera.id}</p><h2 id="detail-title">${camera.name}</h2><div class="detail-status" style="--severity:var(--${severity})"><i></i>${titleForStatus(camera.status)} // ${camera.status === "red" ? "Immediate attention" : camera.status === "yellow" ? "Monitor activity" : "No action required"}</div></div><div class="detail-feed-wrap severity-${severity}" style="margin-top:19px">${cameraPreview(camera, true)}</div><div class="detail-facts"><div class="detail-fact"><label>Detection</label><strong>${camera.detectionType}</strong></div><div class="detail-fact"><label>Timestamp</label><strong>${camera.timestamp}</strong></div><div class="detail-fact"><label>Location / source</label><strong>${camera.location || camera.videoSource}</strong></div><div class="detail-fact"><label>Density</label><strong>${camera.density} / ${camera.capacity || 100} people</strong></div></div><form class="density-form" id="density-form"><label for="density-value">Core density override <span>testing control</span></label><div><input id="density-value" type="number" min="0" value="${camera.density}" required /><button class="secondary-button" type="submit">Sync density</button></div></form><p class="detail-description">${camera.description}</p><div class="detail-actions"><button class="secondary-button" data-action="close-detail">Collapse view</button><button class="primary-button" data-action="open-history">View history ${icon("arrow")}</button></div>`;
+  detailContent.innerHTML = `<div class="detail-header"><p class="eyebrow">CAMERA DETAIL / ${camera.id}</p><h2 id="detail-title">${camera.name}</h2><div class="detail-status" style="--severity:var(--${severity})"><i></i>${titleForStatus(camera.status)} // ${camera.status === "red" ? "Immediate attention" : camera.status === "yellow" ? "Monitor activity" : "No action required"}</div></div><div class="detail-feed-wrap severity-${severity}" style="margin-top:19px">${cameraPreview(camera, true)}</div><div class="detail-facts"><div class="detail-fact"><label>Detection</label><strong>${camera.detectionType}</strong></div><div class="detail-fact"><label>Timestamp</label><strong>${camera.timestamp}</strong></div><div class="detail-fact"><label>Location / source</label><strong>${camera.location || camera.videoSource}</strong></div><div class="detail-fact"><label>Density</label><strong>${camera.density} / ${camera.capacity || 50} people</strong></div></div><form class="density-form" id="density-form"><label for="density-value">Core density override <span>testing control</span></label><div><input id="density-value" type="number" min="0" value="${camera.density}" required /><button class="secondary-button" type="submit">Sync density</button></div></form><p class="detail-description">${camera.description}</p><div class="detail-actions"><button class="secondary-button" data-action="close-detail">Collapse view</button><button class="primary-button" data-action="open-history">View history ${icon("arrow")}</button></div>`;
   backdrop.hidden = false; requestAnimationFrame(() => { backdrop.classList.add("open"); detailModal.classList.add("open"); detailModal.setAttribute("aria-hidden", "false"); });
   detailContent.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => { if (button.dataset.action === "close-detail") closeDetails(); else { closeDetails(); state.route = "analytics"; render(); } }));
   document.getElementById("density-form").addEventListener("submit", async (event) => { event.preventDefault(); const density = Number(document.getElementById("density-value").value); try { const updated = await CoreApi.updateDensity(camera.id, density); mergeZones([updated]); state.history.unshift({ cameraId: updated.id, cameraName: updated.name, severity: updated.status, type: "Crowd density", time: `Today, ${nowLabel()}`, description: `Core density synchronized at ${updated.density} people.` }); DetectionStore.save(); render(); openDetails(state.cameras.find((item) => item.id === updated.id)); showToast("Core density synchronized"); } catch { showToast("Could not update Core density"); } });
@@ -301,6 +397,7 @@ function bindPageEvents() {
   document.querySelectorAll('[data-action="close-refresh"]').forEach((closeRefresh) => closeRefresh.addEventListener("click", () => closeRefreshPicker()));
   document.querySelectorAll("[data-refresh-ms]").forEach((option) => option.addEventListener("click", () => { state.refreshIntervalMs = Number(option.dataset.refreshMs); localStorage.setItem(REFRESH_KEY, String(state.refreshIntervalMs)); startCoreRefreshTimer(); const label = refreshLabel(); closeRefreshPicker(() => showToast(`Core refresh set to ${label}`)); }));
   const form = document.getElementById("report-form"); if (form) form.addEventListener("submit", (event) => { event.preventDefault(); state.reportSent = true; render(); setTimeout(() => { state.reportSent = false; state.route = "home"; render(); }, 2600); });
+  mountDashboardCustomizer();
 }
 
 document.querySelectorAll("[data-icon]").forEach((element) => { element.innerHTML = icon(element.dataset.icon); });
@@ -308,10 +405,20 @@ document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("
 document.getElementById("notifications-button").addEventListener("click", showNotifications);
 document.getElementById("close-detail").addEventListener("click", closeDetails);
 document.getElementById("menu-button").addEventListener("click", () => showToast(`Core endpoint: ${API_BASE}`));
+appearanceButton.addEventListener("click", (event) => { event.stopPropagation(); state.appearanceOpen = !state.appearanceOpen; syncAppearanceControls(); });
+appearancePopover.addEventListener("click", (event) => {
+  const control = event.target.closest("[data-theme-option], [data-accent-option], [data-density-option]");
+  if (!control) return;
+  if (control.dataset.themeOption) setAppearancePreference("theme", control.dataset.themeOption);
+  if (control.dataset.accentOption) setAppearancePreference("accent", control.dataset.accentOption);
+  if (control.dataset.densityOption) setAppearancePreference("density", control.dataset.densityOption);
+});
+document.addEventListener("click", (event) => { if (state.appearanceOpen && !appearancePopover.contains(event.target) && !appearanceButton.contains(event.target)) { state.appearanceOpen = false; syncAppearanceControls(); } });
 backdrop.addEventListener("click", () => { closeDetails(); closeNotifications(); });
-window.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDetails(); closeNotifications(); } });
+window.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDetails(); closeNotifications(); state.appearanceOpen = false; syncAppearanceControls(); } });
 
 DetectionStore.load();
+applyPreferences();
 render();
 refreshCore();
 startCoreRefreshTimer();

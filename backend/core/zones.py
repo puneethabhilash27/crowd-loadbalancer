@@ -9,7 +9,7 @@ class Zone:
     name: str
     density: int = 0
     status: str = "green"
-    capacity: int = 100
+    capacity: int = 50
     yellow_threshold: int = 50
     red_threshold: int = 80
     transition_number: int = 0
@@ -29,10 +29,10 @@ class Zone:
 
 # In-memory store of Zone objects (MVP seed data)
 zones: Dict[str, Zone] = {
-    "Z1": Zone(id="Z1", name="Zone 1", density=0, status="green", capacity=100),
-    "Z2": Zone(id="Z2", name="Zone 2", density=0, status="green", capacity=100),
-    "Z3": Zone(id="Z3", name="Zone 3", density=0, status="green", capacity=100),
-    "Z4": Zone(id="Z4", name="Zone 4", density=0, status="green", capacity=100),
+    "Z1": Zone(id="Z1", name="Zone 1", density=0, status="green", capacity=50),
+    "Z2": Zone(id="Z2", name="Zone 2", density=0, status="green", capacity=50),
+    "Z3": Zone(id="Z3", name="Zone 3", density=0, status="green", capacity=50),
+    "Z4": Zone(id="Z4", name="Zone 4", density=0, status="green", capacity=50),
 }
 
 _lock = threading.RLock()
@@ -120,7 +120,7 @@ def reset() -> None:
     with _lock:
         for zone in zones.values():
             zone.update_density(0)
-            zone.capacity = 100
+            zone.capacity = 50
             zone.yellow_threshold = 50
             zone.red_threshold = 80
             zone.transition_number = 0
