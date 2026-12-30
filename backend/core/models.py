@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -24,12 +25,22 @@ class ZoneSummary(BaseModel):
     density: int
     status: StatusLiteral
     capacity: int
+    yellow_threshold: int
+    red_threshold: int
 
 
 class DensityUpdateRequest(BaseModel):
     """Request model for POST /zones/{zone_id}/density."""
 
     density: Annotated[int, Field(ge=0)]
+
+
+class ZoneSettingsRequest(BaseModel):
+    """Configurable capacity and status thresholds for one zone."""
+
+    capacity: Annotated[int, Field(ge=1)]
+    yellow_threshold: Annotated[int, Field(ge=1)]
+    red_threshold: Annotated[int, Field(ge=1)]
 
 
 class RecommendationDetail(BaseModel):
@@ -59,3 +70,26 @@ class RecommendationErrorResponse(BaseModel):
 
     from_zone: str
     error: str
+
+
+NotificationType = Literal["yellow", "red", "green", "route"]
+
+
+class NotificationEvent(BaseModel):
+    """A server-side event produced by a zone status transition."""
+
+    id: str
+    event_key: str
+    type: NotificationType
+    zone_id: Optional[str] = None
+    to_zone: Optional[str] = None
+    title: str
+    subtitle: str
+    density: Optional[int] = None
+    status: Optional[StatusLiteral] = None
+    created_at: datetime
+    telegram_sent: bool = False
+
+
+class NotificationConfigResponse(BaseModel):
+    telegram_configured: bool

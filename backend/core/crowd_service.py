@@ -1,6 +1,6 @@
 from typing import List, Optional, Tuple, Dict
 
-from backend.core import zones
+from . import zones
 
 
 def _is_safe_candidate(zone: zones.Zone) -> bool:
